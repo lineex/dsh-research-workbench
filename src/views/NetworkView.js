@@ -11,7 +11,6 @@ import {
   moduleStatusInfo,
   phaseLabel,
   reviewKeyOf,
-  truncateText,
 } from '../core/constants.js'
 
 const ATTENTION_KIND = {
@@ -29,7 +28,7 @@ function kindInfo(kind) {
 function formatUpdated(value) {
   const text = value === null || value === undefined ? '' : String(value)
   if (!text) return '—'
-  return text.length > 19 ? text.slice(0, 19).replace('T', ' ') : text.replace('T', ' ')
+  return text.replace('T', ' ')
 }
 
 /**
@@ -204,7 +203,7 @@ export function renderNetworkView(h, props) {
           h('span', { style: { ...chip, fontSize: 12, color: info.color, borderColor: info.color } }, info.label),
           h('span', { style: { fontSize: 12, opacity: 0.7 } }, (item && item.projectId) || ''),
         ),
-        h('div', { style: { marginTop: 2 } }, truncateText((item && item.text) || '', 200)),
+        h('div', { style: { marginTop: 2 } }, (item && item.text) || ''),
       ),
     )
   }
@@ -307,7 +306,7 @@ export function renderNetworkView(h, props) {
                     h(
                       'div',
                       { key: `r-${projectId}-${result && result.stream}-${result && result.version}`, style: { ...muted, fontSize: 11 } },
-                      `· ${(result && result.stream) || ''} v${(result && result.version) || 1}（${(result && result.module) || ''}）${result && result.reviewed ? ' · 已复核' : ' · 待复核'} — ${truncateText((result && result.summary) || '', 100)}`,
+                      `· ${(result && result.stream) || ''} v${(result && result.version) || 1}（${(result && result.module) || ''}）${result && result.reviewed ? ' · 已复核' : ' · 待复核'} — ${(result && result.summary) || ''}`,
                     ),
                   ),
                 ),
@@ -320,7 +319,7 @@ export function renderNetworkView(h, props) {
                     h(
                       'div',
                       { key: `i-${projectId}-${index}`, style: { ...muted, fontSize: 11 } },
-                      `· ${formatUpdated(idea && idea.at)}${idea && idea.tag ? ` [${idea.tag}]` : ''} ${truncateText((idea && idea.text) || '', 120)}`,
+                      `· ${formatUpdated(idea && idea.at)}${idea && idea.tag ? ` [${idea.tag}]` : ''} ${(idea && idea.text) || ''}`,
                     ),
                   ),
                 )
@@ -331,7 +330,7 @@ export function renderNetworkView(h, props) {
                   null,
                   h('div', { style: sectionTitle }, '阻塞'),
                   ...blockers.slice(0, 5).map((blocker, index) =>
-                    h('div', { key: `b-${projectId}-${index}`, style: { ...muted, fontSize: 11, color: 'var(--rdw-st-blocked)' } }, `· ${truncateText(String(blocker), 160)}`),
+                    h('div', { key: `b-${projectId}-${index}`, style: { ...muted, fontSize: 11, color: 'var(--rdw-st-blocked)' } }, `· ${String(blocker)}`),
                   ),
                 )
               : null,

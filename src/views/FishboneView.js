@@ -169,11 +169,9 @@ const GEO = {
   RIB_FROM: 0.18,
   RIB_TO: 0.74,
 }
-/** 按字符截断。 */
-function truncate(text, max) {
-  const value = String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim()
-  if (value.length <= max) return value
-  return `${value.slice(0, Math.max(0, max - 1))}…`
+/** Normalize display whitespace without clipping user-authored text. */
+function normalizeDisplayText(text) {
+  return String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim()
 }
 
 /**
@@ -290,7 +288,7 @@ function renderBone(h, node, index, count, ribs, options) {
         fill: 'var(--rdw-organic-ink)',
         style: { fontFamily: 'var(--rdw-font-serif)' },
       },
-      truncate(node.name, 9),
+      normalizeDisplayText(node.name),
     ),
     h(
       'text',
@@ -377,7 +375,7 @@ function renderBone(h, node, index, count, ribs, options) {
             opacity: isRibSelected ? 1 : 0.92,
             fontWeight: isRibSelected ? 600 : 400,
           },
-          `${rib.is_stale ? '⚠' : ''}${truncate(rib.name, 7)}${rib.hasSession ? ' 🧠' : ''}`,
+          `${rib.is_stale ? '⚠' : ''}${normalizeDisplayText(rib.name)}${rib.hasSession ? ' 🧠' : ''}`,
         ),
       ),
     )
@@ -538,12 +536,12 @@ function renderFishSvg(h, spine, ribs, totals, options) {
         fill: 'var(--rdw-organic-ink)',
         style: { fontFamily: 'var(--rdw-font-serif)' },
       },
-      `📋 ${truncate(options.projectTitle || '', 30)}`,
+      `📋 ${normalizeDisplayText(options.projectTitle || '')}`,
     ),
     h(
       'text',
       { key: 'goal', x: 14, y: 41, fontSize: 12, fill: 'var(--rdw-organic-ink-3)' },
-      truncate(options.projectGoal || '', 52),
+      normalizeDisplayText(options.projectGoal || ''),
     ),
   )
 
@@ -721,8 +719,15 @@ function renderFishSvg(h, spine, ribs, totals, options) {
 function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, nextSteps = [], blockers = [], attention = [], markers = [] }) {
   const { card, row, chip, button, primaryButton, muted } = STYLES
   const call = (handler, ...args) => {
-    if (typeof handler === 'function') handler(...args)
+    if (typeof handler === 'function') return handler(...args)
   }
+  /* v3.10.2 长文本折叠：目标正文与任务说明默认收起，展开/收起由面板层保存状态。 */
+  const collapsedText = options.collapsedText && typeof options.collapsedText === 'object' ? options.collapsedText : {}
+  const clampLines = (lines) => ({ display: '-webkit-box', WebkitLineClamp: lines, WebkitBoxOrient: 'vertical', overflow: 'hidden' })
+  const goalTextRaw = head && head.goal ? normalizeDisplayText(head.goal) : ''
+  const goalText = goalTextRaw || '目标试验模拟 · Target Trial Emulation'
+  const goalLong = goalTextRaw.length > 90
+  const goalCollapsed = Boolean(collapsedText.goal)
   // v3.5 快捷键：N 创建分支 / Del 删分支 / ⌘Z 撤销 / ⇧⌘Z 或 ⌘Y 重做 / ? 帮助
   const onStageKeyDown = (event) => {
     if (!event) return
@@ -759,25 +764,36 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
     }
   }
   const session = options.session && typeof options.session === 'object' ? options.session : null
-  const isGoalSelected = options.selectedModule === '__goal__'
+  const requestedGoalSelected = options.selectedModule === '__goal__'
+  const mainlineProgress = options.mainlineProgress && typeof options.mainlineProgress === 'object' ? options.mainlineProgress : null
+  const mainlinePhase = mainlineProgress && ({ planning: 'AI 正在规划研究主线…', creating: '正在创建研究主线…', complete: '研究主线已创建', failed: '研究主线创建未完成', unknown: '研究主线创建结果尚未确认' }[mainlineProgress.phase] || 'AI 创建研究主线')
   const ribList = Array.isArray(ribs) ? ribs : []
   const spineList = Array.isArray(spine) ? spine : []
-  const candidateRibs = options.selectedModule && !isGoalSelected
-    ? ribList.filter((r) => r && r.module === options.selectedModule)
+  const hiddenSpine = Array.isArray(options.hiddenSpine) ? options.hiddenSpine : []
+  const isGoalSelected = requestedGoalSelected || (spineList.length === 0 && hiddenSpine.length > 0)
+  const selectedVisibleModule = spineList.some((module) => module && module.id === options.selectedModule)
+    ? options.selectedModule
+    : null
+  const candidateRibs = selectedVisibleModule && !isGoalSelected
+    ? ribList.filter((r) => r && r.module === selectedVisibleModule)
     : ribList
   const defaultRib = isGoalSelected ? null : (candidateRibs[0] || ribList[0] || null)
-  const selectedRibId = isGoalSelected ? null : (options.selectedRib || (session && session.branch) || (defaultRib && defaultRib.id) || null)
+  const requestedRibId = options.selectedRib || (session && session.branch) || null
+  const selectedRibId = isGoalSelected
+    ? null
+    : ((requestedRibId && candidateRibs.some((rib) => rib.id === requestedRibId) ? requestedRibId : null) || (defaultRib && defaultRib.id) || null)
   const activeRib = isGoalSelected
     ? { id: '__goal__', name: (head && head.goal) || (head && head.title) || '研究目标', module: '__goal__', status: 'PROVISIONAL' }
     : ((selectedRibId && ribList.find((r) => r.id === selectedRibId)) || defaultRib || {
         id: selectedRibId || 'B01',
         name: '任务工作区',
-        module: options.selectedModule || (spineList[0] && spineList[0].id) || 'M10',
+        module: selectedVisibleModule || (spineList[0] && spineList[0].id) || 'M10',
         status: 'PROVISIONAL',
       })
+  const sessionModuleVisible = Boolean(session && spineList.some((module) => module && module.id === session.module))
   const selectedModId = isGoalSelected
     ? '__goal__'
-    : ((activeRib && activeRib.module) || options.selectedModule || (session && session.module) || (spineList[0] && spineList[0].id) || null)
+    : ((activeRib && activeRib.module) || selectedVisibleModule || (sessionModuleVisible ? session.module : null) || (spineList[0] && spineList[0].id) || null)
   const activeModule = isGoalSelected
     ? { id: '__goal__', name: '研究目标' }
     : ((selectedModId && spineList.find((m) => m.id === selectedModId)) || spineList[0] || {
@@ -793,10 +809,11 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
   const leftPane = h(
     'div',
     {
+      className: 'rdw-pane left',
       style: {
         margin: 0,
+        minWidth: 0,
         padding: '12px 10px 10px',
-        display: 'flex',
         flexDirection: 'column',
         gap: 6,
         minHeight: 0,
@@ -832,6 +849,34 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         '研究规划与分支导航',
       ),
     ),
+    hiddenSpine.length > 0
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'rdw-organic-btn',
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              width: '100%',
+              padding: '5px 8px',
+              borderRadius: 'var(--rdw-r-pebble-sm)',
+              border: '1px solid var(--rdw-warm-line)',
+              background: 'var(--rdw-organic-surface)',
+              color: 'var(--rdw-organic-ink-2)',
+              font: 'inherit',
+              fontSize: 11.5,
+              cursor: 'pointer',
+            },
+            title: '恢复从项目流程视图收起的主支；不会改动主支目录或项目文件',
+            onClick: () => call(options.onRestoreHiddenModules),
+          },
+          h('span', null, `已收起 ${hiddenSpine.length} 个主支`),
+          h('span', { style: { color: 'var(--rdw-sage)', fontWeight: 600 } }, '全部恢复'),
+        )
+      : null,
     // 项目目标 · 研究总目标（有机 pebble 卡片 + 左侧重音竖条；右键打开项目目标菜单）
     // v3.10：整卡可点 → 打开「研究目标 · 好问题」编辑器（八层审计 + good-question）
     h(
@@ -844,6 +889,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         onClick: () => call(options.onSelectGoalSession || options.onOpenGoalCard),
         onKeyDown: (event) => {
           if (!event) return
+          // 内部「展开/收起」按钮的键盘事件不再触发整卡打开。
+          if (event.target && event.currentTarget && event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             if (event.preventDefault) event.preventDefault()
             call(options.onSelectGoalSession || options.onOpenGoalCard)
@@ -878,24 +925,65 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
           },
           '项目目标 · 研究目标',
         ),
+        h('span', { style: { flex: '1 1 auto', minWidth: 4 } }),
+        goalLong
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'rdw-organic-btn rdw-goal-collapse',
+                style: {
+                  flexShrink: 0,
+                  padding: '0 5px',
+                  borderRadius: 'var(--rdw-r-pebble-sm)',
+                  border: 'none',
+                  background: 'transparent',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--rdw-teal-ink)',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                },
+                'aria-expanded': !goalCollapsed,
+                'aria-label': goalCollapsed ? '展开研究目标正文' : '收起研究目标正文',
+                title: goalCollapsed ? '展开研究目标正文' : '收起研究目标正文',
+                onClick: (event) => {
+                  if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+                  call(options.onToggleCollapsedText, 'goal')
+                },
+                onKeyDown: (event) => {
+                  if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+                },
+              },
+              goalCollapsed ? '展开 ▾' : '收起 ▴',
+            )
+          : null,
       ),
       h(
         'div',
         {
-          style: {
-            fontFamily: 'var(--rdw-font-serif)',
-            fontSize: 12.5,
-            fontWeight: 600,
-            lineHeight: 1.35,
-            color: 'var(--rdw-organic-ink)',
-          },
+          style: Object.assign(
+            {
+              fontFamily: 'var(--rdw-font-serif)',
+              fontSize: 12.5,
+              fontWeight: 600,
+              lineHeight: 1.35,
+              color: 'var(--rdw-organic-ink)',
+            },
+          ),
         },
         head.title || '重症低磷血症患者早期补磷',
       ),
       h(
         'div',
-        { style: { fontSize: 12, color: 'var(--rdw-organic-ink-3)', lineHeight: 1.45 } },
-        head.goal ? truncate(head.goal, 56) : '目标试验模拟 · Target Trial Emulation',
+        {
+          style: Object.assign(
+            { fontSize: 12, color: 'var(--rdw-organic-ink-3)', lineHeight: 1.45 },
+            goalCollapsed && goalLong ? clampLines(2) : null,
+          ),
+          title: goalCollapsed && goalLong ? goalText : '',
+        },
+        goalText,
       ),
     ),
     // 分组小标题（右侧带「新增主支」入口，v3.9）
@@ -920,6 +1008,23 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         {
           type: 'button',
           className: 'rdw-add-module',
+          style: { flexShrink: 0, whiteSpace: 'nowrap' },
+          title: '先让 AI 判断研究类型并讨论主支方案，确认满意后再创建',
+          'aria-label': 'AI 讨论并确认研究主线',
+          'aria-busy': Boolean(options.mainlineBusy),
+          disabled: Boolean(options.mainlineDisabled || options.busy || options.mainlineBusy),
+          onClick: (event) => {
+            if (event && event.stopPropagation) event.stopPropagation()
+            return call(options.onScaffoldRecommended)
+          },
+        },
+        'AI 创建',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'rdw-add-module',
           title: '新增主支（新的研究阶段）',
           'aria-label': '新增主支',
           onClick: (event) => {
@@ -930,6 +1035,22 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         '＋ 主支',
       ),
     ),
+    mainlineProgress
+      ? h(
+          'div',
+          {
+            'data-rdw-mainline-progress': 'true',
+            role: 'status',
+            'aria-live': 'polite',
+            style: { padding: '4px 8px 6px', fontSize: 11, lineHeight: 1.45, overflowWrap: 'anywhere', color: 'var(--rdw-organic-ink-3)' },
+          },
+          h('div', { style: { fontWeight: 600 } }, mainlinePhase),
+          mainlineProgress.phase !== 'planning'
+            ? h('div', null, `${mainlineProgress.phase === 'unknown' ? '已确认创建' : '已落盘'} ${Array.isArray(mainlineProgress.createdModules) ? mainlineProgress.createdModules.length : 0} 个主支、${Array.isArray(mainlineProgress.createdBranches) ? mainlineProgress.createdBranches.length : 0} 个初始分支`)
+            : null,
+          mainlineProgress.message ? h('div', null, String(mainlineProgress.message)) : null,
+        )
+      : null,
     // 竖向连续主支节点（可滚动区）
     h(
       'div',
@@ -993,7 +1114,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         h('span', { 'aria-hidden': 'true' }, '🎯'),
         h(
           'span',
-          { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          { style: { flex: '1 1 auto', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } },
           '研究目标',
         ),
         h(
@@ -1026,6 +1147,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             'div',
             {
               className: 'rdw-organic-row',
+              'aria-current': isModSelected ? 'true' : undefined,
               style: {
                 position: 'relative',
                 display: 'flex',
@@ -1073,9 +1195,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                   fontSize: 11.5,
                   fontWeight: isModSelected ? 600 : 500,
                   color: isModSelected ? 'var(--rdw-organic-ink)' : 'var(--rdw-organic-ink-2)',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
                 },
               },
               mod.name,
@@ -1235,9 +1356,9 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                           fontSize: 11,
                           color: isRibSelected ? 'var(--rdw-organic-ink)' : 'var(--rdw-organic-ink-2)',
                           fontWeight: isRibSelected ? 600 : 400,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
+                          wordBreak: 'break-word',
                         },
                       },
                       rib.name,
@@ -1355,13 +1476,19 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
   const parentRibId = (sessionData && sessionData.parent) || activeRib.parent || null
   const messageAnchor = (activeRib && activeRib.origin && activeRib.origin.kind === 'message') ? activeRib.origin.anchor : null
   const contextText = (sessionData && sessionData.context) || ''
-  const briefText = (sessionData && sessionData.brief) || activeRib.brief || ''
+  const briefText = activeRib.brief || (sessionData && sessionData.brief) ||
+    `${(activeModule && activeModule.name) || '阶段'}探索任务：推进 ${(activeRib && (activeRib.name || activeRib.id)) || '当前任务'} 的分析与成果输出。`
+  /* v3.10.2 任务说明默认折叠为一行，避免长目标把中栏顶掉。 */
+  const briefLong = String(briefText || '').length > 70
+  const briefCollapsed = Boolean(collapsedText.brief)
   const hasPriorContext = Boolean(parentRibId || messageAnchor || contextText || (activeRib.origin && activeRib.origin.kind))
   const hasDialogue = entries.length > 0
 
   const middleTab = options.middleTab || 'chat' // 'chat' | 'trace'
   const middleMode = options.middleMode || 'auto' // 'auto' | 'native'
-  const showNativeLive = middleMode === 'native' || Boolean(options.conversationNode)
+  // 宿主即使没有可显示的会话也会注入节点；只有归属匹配时才会解除其 display:none。
+  const hasNativeConversation = Boolean(options.conversationNode)
+  const nativeSessionReady = hasNativeConversation && Boolean(options.sessionBound)
 
   const priorContextNode = hasPriorContext
     ? h(
@@ -1378,7 +1505,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
               'div',
               { style: { color: 'var(--rdw-organic-ink-2)' } },
               '📍 派生自会话消息：“',
-              h('span', { style: { fontStyle: 'italic' } }, String(messageAnchor.messageExcerpt || '').slice(0, 120)),
+              h('span', { style: { fontStyle: 'italic' } }, String(messageAnchor.messageExcerpt || '')),
               '”',
             )
           : null,
@@ -1462,10 +1589,11 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                         border: '1px solid color-mix(in srgb,var(--rdw-teal) 32%,transparent)',
                         cursor: 'pointer',
                       },
-                      title: '根据研究目标一键生成标准主支流水线与初始分支；创建后您享有所有的修改权限',
-                      onClick: () => call(options.onScaffoldRecommended || options.onAddModule),
+                      title: '打开研究目标专属原生会话，在会话中讨论并创建主支与初始分支',
+                      disabled: Boolean(options.mainlineDisabled || options.busy || options.mainlineBusy),
+                      onClick: () => call(options.onScaffoldRecommended),
                     },
-                    '🌱 一键生成主支与分支规划',
+                    'AI 创建主支与分支',
                   ),
                 ]
               : [
@@ -1532,6 +1660,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
          * 不要写 height:100%——grid 项用百分比高度在部分浏览器下
          * 会以内容高度为基准循环，导致内部 100% 子树塌陷。 */
         minHeight: 0,
+        minWidth: 0,
         overflow: 'hidden',
         /* 中栏是唯一「抬起来」的面：纯白 + 投影，左右两栏退成底板。 */
         background: 'var(--rdw-focus-surface)',
@@ -1550,12 +1679,18 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
           gap: 12,
+          minHeight: 0,
+          maxHeight: '18%',
+          flexShrink: 0,
+          overflow: 'auto',
+          overflowWrap: 'anywhere',
         },
       },
       h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 } },
+        { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 9, minWidth: 0, maxWidth: '100%' } },
         h(
           'div',
           {
@@ -1565,9 +1700,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
               fontWeight: 600,
               letterSpacing: '-.015em',
               color: 'var(--rdw-organic-ink)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
             },
           },
           isGoalSelected ? '🎯 研究目标 · 好问题讨论' : (activeRib.name || '当前任务工作区'),
@@ -1591,7 +1725,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
       ),
       h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 6, flex: '0 0 auto' } },
+        { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: '0 1 auto', minWidth: 0, maxWidth: '100%' } },
         h(
           'span',
           {
@@ -1634,6 +1768,11 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
           display: 'flex',
           flexDirection: 'column',
           gap: 4,
+          minHeight: 0,
+          maxHeight: '20%',
+          flexShrink: 0,
+          overflow: 'auto',
+          overflowWrap: 'anywhere',
         },
       },
       // 状态与身份行
@@ -1685,23 +1824,50 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                 '📋 主支下一步',
               )
             : null,
+          briefLong
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'rdw-organic-btn rdw-brief-collapse',
+                  style: {
+                    padding: '0 5px',
+                    borderRadius: 'var(--rdw-r-pebble-sm)',
+                    border: 'none',
+                    background: 'transparent',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: 'var(--rdw-teal-ink)',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                  },
+                  'aria-expanded': !briefCollapsed,
+                  'aria-label': briefCollapsed ? '展开任务说明' : '收起任务说明',
+                  title: briefCollapsed ? '展开任务说明' : '收起任务说明',
+                  onClick: () => call(options.onToggleCollapsedText, 'brief'),
+                },
+                briefCollapsed ? '展开 ▾' : '收起 ▴',
+              )
+            : null,
         ),
       ),
-      // 任务简要目标与下一步提示
+      // 任务简要目标与下一步提示（默认折成一行，点「展开」看全文）
       h(
         'div',
         {
-          style: {
-            fontSize: 11.5,
-            color: 'var(--rdw-organic-ink-2)',
-            lineHeight: 1.45,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          },
-          title: activeRib.brief || '',
+          style: Object.assign(
+            {
+              fontSize: 11.5,
+              color: 'var(--rdw-organic-ink-2)',
+              lineHeight: 1.45,
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
+            },
+            briefCollapsed && briefLong ? clampLines(1) : null,
+          ),
+          title: briefCollapsed && briefLong ? String(briefText) : '',
         },
-        activeRib.brief || (sessionData && sessionData.brief) || `${activeModule.name || '阶段'}探索任务：推进 ${activeRib.name || activeRib.id} 的分析与成果输出。`,
+        briefText,
       ),
     ),
     // 中栏主体：交互式会话框（对标原生对话与轨迹设计）
@@ -1711,7 +1877,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         style: {
           flex: '1 1 auto',
           height: 0,
-          minHeight: 320,
+          minHeight: 0,
+          minWidth: 0,
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -1772,7 +1939,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                     border: '1px solid color-mix(in srgb,var(--rdw-sage-tint) 32%,transparent)',
                   },
                 },
-                '⚡ 原生交互式会话',
+                nativeSessionReady ? '⚡ 原生交互式会话' : '原生对话未连接',
               )
             : null,
           h(
@@ -1817,19 +1984,20 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
           ),
           h(
             'span',
-            { style: { fontSize: 11.5, color: 'var(--rdw-organic-ink-3)', whiteSpace: 'nowrap' } },
+            { style: { fontSize: 11.5, color: 'var(--rdw-organic-ink-3)', whiteSpace: 'normal', overflowWrap: 'anywhere' } },
             '选中文字可分叉',
           ),
         ),
       ),
-      // 2. 原生会话节点挂载槽位（卡片已按用户要求隐藏以节省纵向屏幕空间，保持节点常驻 DOM）
-      options.conversationNode
+      // 原生槽位始终挂载；切换标签或连接状态只隐藏，保留宿主 portal 与输入草稿。
+      hasNativeConversation
         ? h(
             'div',
             {
+              key: 'native-conversation',
               className: 'rdw-native-slot',
               style: {
-                display: middleTab === 'chat' ? 'flex' : 'none',
+                display: middleTab === 'chat' && nativeSessionReady ? 'flex' : 'none',
                 flex: '1 1 auto',
                 height: 0,
                 minHeight: 0,
@@ -1862,7 +2030,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                 }
                 if (!excerpt && event.target) {
                   const p = event.target.closest('p, div, li, blockquote, [role="article"]')
-                  if (p && p.innerText) excerpt = p.innerText.trim().slice(0, 300)
+                  if (p && p.innerText) excerpt = p.innerText.trim()
                 }
                 if (excerpt) {
                   event.preventDefault()
@@ -1876,6 +2044,31 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
               },
             },
             options.conversationNode,
+          )
+        : null,
+      hasNativeConversation && !nativeSessionReady && middleTab === 'chat'
+        ? h(
+            'div',
+            {
+              key: 'native-idle',
+              className: 'rdw-native-idle',
+              style: {
+                flex: '1 1 auto', minHeight: 0, overflow: 'auto', padding: '24px 12px',
+                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                gap: 12, textAlign: 'center', color: 'var(--rdw-organic-ink-2)',
+              },
+            },
+            h('strong', null, '连接当前任务的原生对话'),
+            h('div', { style: { fontSize: 12, lineHeight: 1.6 } },
+              '打开后恢复该任务已有的会话；尚无会话时，在当前项目目录创建。'),
+            h('button', {
+              type: 'button', className: 'rdw-organic-btn',
+              disabled: !options.canStartChat || Boolean(options.busy),
+              onClick: () => call(options.onStartChat, { module: activeModule.id, branch: activeRib.id }),
+            }, '打开原生对话'),
+            !options.canStartChat
+              ? h('div', { style: { fontSize: 12 } }, '请先打开项目，并确认宿主支持原生会话。')
+              : null,
           )
         : null,
       // 4. 轨迹标签页（中栏主体：显示执行推理记录与尝试轨迹）
@@ -2068,6 +2261,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
   const artifactList = rawFiles
     ? rawFiles.slice(0, 5).map((f) => {
         const fname = typeof f === 'string' ? f : f.name || f.path || '产物文件'
+        // 预览必须用项目内相对路径（宿主 /file 只认相对项目根的路径）；裸文件名会 E_NOT_FOUND。
+        const fpath = typeof f === 'string' ? f : (f.rel || f.path || '')
         const ext = fname.includes('.') ? fname.split('.').pop().toLowerCase() : ''
         const icon = ['r', 'py', 'js', 'sh', 'ts'].includes(ext)
           ? '</>'
@@ -2079,12 +2274,12 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                 ? '🖼️'
                 : '📄'
         const desc = f.size ? `${(f.size / 1024).toFixed(1)} KB · 产物输出` : '产物文件'
-        return { icon, title: fname, desc }
+        return { icon, title: fname, desc, path: fpath }
       })
     : [
-        { icon: '</>', title: `${activeRib.id || 'analysis'}_main.R`, desc: '分析代码 · 版本 v2' },
-        { icon: '📊', title: `${activeRib.name || '诊断报告'}`, desc: '表格 · 图形 · 指标' },
-        { icon: '📝', title: '方法学审查结论', desc: '结论与可信证据' },
+        { icon: '</>', title: `${activeRib.id || 'analysis'}_main.R`, desc: '分析代码 · 版本 v2', path: '' },
+        { icon: '📊', title: `${activeRib.name || '诊断报告'}`, desc: '表格 · 图形 · 指标', path: '' },
+        { icon: '📝', title: '方法学审查结论', desc: '结论与可信证据', path: '' },
       ]
 
   // v3.8 · 本分支的文献（Zotero 接入）
@@ -2152,9 +2347,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             letterSpacing: '.3px',
             textTransform: 'uppercase',
             color: 'var(--rdw-organic-ink-3)',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
+            whiteSpace: 'normal',
+            overflowWrap: 'anywhere',
           },
         },
         '📚 本分支的文献',
@@ -2229,10 +2423,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                     fontWeight: 600,
                     color: 'var(--rdw-organic-ink)',
                     lineHeight: 1.4,
-                    display: '-webkit-box',
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    overflow: 'hidden',
+                    whiteSpace: 'normal',
+                    overflowWrap: 'anywhere',
                   },
                   title: item.title,
                 },
@@ -2245,7 +2437,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                 },
                 h(
                   'span',
-                  { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                  { style: { flex: 1, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } },
                   [item.creators, item.year ? String(item.year) : ''].filter(Boolean).join(' · ') || item.itemType || '',
                 ),
                 miniBtn('定位', () => call(options.onZoteroLocate, item.key, 'item')),
@@ -2340,9 +2532,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                             minWidth: 0,
                             fontSize: 11,
                             color: 'var(--rdw-organic-ink-2)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
+                            whiteSpace: 'normal',
+                            overflowWrap: 'anywhere',
                           },
                           title: `${hit.title}${hit.publication ? ` · ${hit.publication}` : ''}`,
                         },
@@ -2447,7 +2638,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                       h('span', { style: { flex: '0 0 auto', fontSize: 11 } }, col.depth > 0 ? '↳' : '📁'),
                       h(
                         'span',
-                        { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                        { style: { flex: 1, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } },
                         col.name,
                       ),
                       h(
@@ -2601,7 +2792,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             h('span', { style: { fontSize: 11.5, fontWeight: 700, color: 'var(--rdw-organic-ink)' } }, '成稿'),
             h(
               'span',
-              { style: { fontFamily: 'var(--rdw-font-mono)', fontSize: 11, color: 'var(--rdw-organic-ink-3)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              { style: { fontFamily: 'var(--rdw-font-mono)', fontSize: 11, color: 'var(--rdw-organic-ink-3)', flex: 1, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } },
               stageNode.draft && stageNode.draft.path ? stageNode.draft.path : '（无成稿路径）',
             ),
             typeof showStageDraft === 'string' && showStageDraft.length > 0
@@ -2652,14 +2843,13 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                             flex: 1,
                             minWidth: 0,
                             color: 'var(--rdw-organic-ink-2)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
+                            whiteSpace: 'normal',
+                            overflowWrap: 'anywhere',
                           },
                           title: `${sec.title}：${sec.preview || ''}`,
                         },
                         sec.title || '（无标题）',
-                        sec.preview ? h('span', { style: { color: 'var(--rdw-organic-ink-3)' } }, ` · ${truncate(sec.preview, 22)}`) : null,
+                        sec.preview ? h('span', { style: { color: 'var(--rdw-organic-ink-3)' } }, ` · ${normalizeDisplayText(sec.preview)}`) : null,
                       ),
                     ),
                   ),
@@ -2739,9 +2929,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                           flex: 1,
                           minWidth: 0,
                           color: 'var(--rdw-organic-ink-2)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
                         },
                       },
                       bak.reason || '手动备份',
@@ -2811,9 +3000,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                           flex: 1,
                           minWidth: 0,
                           color: 'var(--rdw-organic-ink-2)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
                         },
                       },
                       issue.message || '',
@@ -2832,7 +3020,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                 'span',
                 { style: { flex: 1, minWidth: 0, fontSize: 11, color: 'var(--rdw-organic-ink-3)' } },
                 spineInfo.paper.exists
-                  ? `终稿已汇编 · ${truncate(formatTimeText(spineInfo.paper.generatedAt), 16)}`
+                  ? `终稿已汇编 · ${formatTimeText(spineInfo.paper.generatedAt)}`
                   : '尚未汇编终稿论文',
               ),
               h(
@@ -2863,10 +3051,11 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
   const rightPane = h(
     'div',
     {
+      className: 'rdw-pane right',
       style: {
         margin: 0,
+        minWidth: 0,
         padding: '12px 12px 10px',
-        display: 'flex',
         flexDirection: 'column',
         gap: 9,
         minHeight: 0,
@@ -2936,10 +3125,10 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
               display: 'flex',
               flexDirection: 'column',
               gap: 2,
-              cursor: 'pointer',
+              cursor: file.path ? 'pointer' : 'default',
               boxShadow: 'var(--rdw-shadow-organic-1)',
             },
-            onClick: () => call(options.onOpenFile, file.title),
+            onClick: () => { if (file.path) call(options.onOpenFile, file.path) },
             onContextMenu: (event) => emitContextMenu(options, event, { kind: 'artifact', file, rib: activeRib }),
           },
           h(
@@ -2965,9 +3154,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                   fontSize: 11.5,
                   fontWeight: 600,
                   color: 'var(--rdw-organic-ink)',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
                 },
               },
               file.title,
@@ -3047,9 +3235,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
                     color: 'var(--rdw-organic-ink-2)',
                     flex: 1,
                     minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    whiteSpace: 'normal',
+                    overflowWrap: 'anywhere',
                   },
                   title: msg,
                 },
@@ -3103,7 +3290,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             h(
               'span',
               {
-                style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                style: { flex: 1, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' },
                 title: ms.stream || ms.name || '阶段成果',
               },
               ms.stream || ms.name || '阶段成果',
@@ -3311,7 +3498,8 @@ function renderRecursiveTree(h, spine, ribs, options) {
               fontWeight: 600,
               fontSize: 12,
               color: 'var(--rdw-organic-ink)',
-              whiteSpace: 'nowrap',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
             },
           },
           rib.name || rib.id,
@@ -3471,7 +3659,8 @@ function renderRecursiveTree(h, spine, ribs, options) {
                   fontSize: 13.5,
                   fontWeight: 600,
                   color: 'var(--rdw-organic-ink)',
-                  whiteSpace: 'nowrap',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
                 },
               },
               `${mod.name} (${mod.id})`,
@@ -3603,7 +3792,7 @@ function renderRibsTable(h, visibleRibs, spine, options) {
                   rib.hasSession ? h('span', { style: { fontSize: 12 }, title: '有会话记录' }, '🧠') : null,
                   rib.is_stale ? h('span', { style: { fontSize: 12, color: 'var(--rdw-st-rejected)' }, title: '过期' }, '⚠') : null,
                 ),
-                rib.brief ? h('div', { style: { ...STYLES.muted, marginTop: 2 } }, truncate(rib.brief, 72)) : null,
+                rib.brief ? h('div', { style: { ...STYLES.muted, marginTop: 2 } }, normalizeDisplayText(rib.brief)) : null,
               ),
               h('td', { style: STYLES.td }, node ? node.name : rib.module),
               h(
@@ -3623,7 +3812,7 @@ function renderRibsTable(h, visibleRibs, spine, options) {
                       color: theme.color,
                       background: 'color-mix(in srgb,' + theme.color + ' 12%,transparent)',
                       border: '1px solid color-mix(in srgb,' + theme.color + ' 26%,transparent)',
-                      whiteSpace: 'nowrap',
+                      whiteSpace: 'normal',
                     },
                   },
                   theme.label,
@@ -3765,6 +3954,20 @@ export function renderFishboneView(h, props) {
   const nextSteps = Array.isArray(head.nextSteps) ? head.nextSteps : []
   const blockers = Array.isArray(head.blockers) ? head.blockers : []
   const cliErrors = Array.isArray(fishbone.cliErrors) ? fishbone.cliErrors : []
+  const hiddenSpine = Array.isArray(options.hiddenSpine)
+    ? options.hiddenSpine
+    : Array.isArray(fishbone.hiddenSpine) ? fishbone.hiddenSpine : []
+  const emptyFishboneState = h(
+    'div',
+    { style: { minHeight: 88, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '16px 12px', textAlign: 'center', color: 'var(--rdw-organic-ink-2)' } },
+    h('strong', { style: { fontSize: 12.5 } }, hiddenSpine.length > 0 ? '当前主支已全部收起' : '当前项目还没有主支'),
+    h('div', { style: { fontSize: 11.5, lineHeight: 1.5 } }, hiddenSpine.length > 0
+      ? `已收起 ${hiddenSpine.length} 个主支及其分支；恢复后，侧栏、鱼骨图和分支清单会同步显示。`
+      : '先新增一个主支，鱼骨图和分支清单会从这里开始显示。'),
+    hiddenSpine.length > 0
+      ? h('button', { type: 'button', className: 'rdw-organic-btn', style: { padding: '4px 10px', borderRadius: 'var(--rdw-r-pebble-sm)', border: '1px solid var(--rdw-warm-line)', background: 'var(--rdw-organic-surface)', color: 'var(--rdw-sage)', font: 'inherit', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }, onClick: () => call(options.onRestoreHiddenModules) }, '全部恢复主支')
+      : null,
+  )
 
   const selModule = options.selectedModule || null
   const selRib = options.selectedRib || null
@@ -3790,16 +3993,18 @@ export function renderFishboneView(h, props) {
           className: 'rdw-panorama',
           style: { cursor: 'grab' },
         },
-        renderFishSvg(h, spine, ribs, totals, {
-          ...options,
-          projectTitle: head.title,
-          projectGoal: head.goal,
-          selectedModule: selModule,
-          selectedRib: selRib,
-          compact: true,
-        }),
+        spine.length > 0
+          ? renderFishSvg(h, spine, ribs, totals, {
+              ...options,
+              projectTitle: head.title,
+              projectGoal: head.goal,
+              selectedModule: selModule,
+              selectedRib: selRib,
+              compact: true,
+            })
+          : emptyFishboneState,
       ),
-      visibleRibs.length > 0 ? renderRibsTable(h, visibleRibs, spine, options) : null,
+      visibleRibs.length > 0 ? renderRibsTable(h, visibleRibs, spine, options) : emptyFishboneState,
       cliErrors.length > 0
         ? h('div', { style: { ...muted, fontSize: 12.5, padding: '4px 0' } }, `部分数据读取失败：${cliErrors.join('；')}`)
         : null,
@@ -3842,7 +4047,7 @@ export function renderFishboneView(h, props) {
                 fontWeight: 600,
                 letterSpacing: '-.01em',
                 color: 'var(--rdw-organic-ink)',
-                whiteSpace: 'nowrap',
+                whiteSpace: 'normal',
               },
             },
             '分支清单与全景骨架',
@@ -3861,7 +4066,7 @@ export function renderFishboneView(h, props) {
                 flex: '0 0 auto',
               },
             },
-            `${ribs.length} 根 · Ishikawa 全景`,
+            `${visibleRibs.length} 根 · Ishikawa 全景`,
           ),
         ),
         h(
@@ -3922,13 +4127,15 @@ export function renderFishboneView(h, props) {
             border: '1px solid var(--rdw-warm-line-2)',
           },
         },
-        renderFishSvg(h, spine, ribs, totals, {
-          ...options,
-          projectTitle: head.title,
-          projectGoal: head.goal,
-          selectedModule: selModule,
-          selectedRib: selRib,
-        }),
+        spine.length > 0
+          ? renderFishSvg(h, spine, ribs, totals, {
+              ...options,
+              projectTitle: head.title,
+              projectGoal: head.goal,
+              selectedModule: selModule,
+              selectedRib: selRib,
+            })
+          : emptyFishboneState,
       ),
       visibleRibs.length > 0 ? renderRibsTable(h, visibleRibs, spine, options) : null,
     ),

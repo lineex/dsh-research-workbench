@@ -9,7 +9,7 @@
  *
  * 数据：GET /leader-log（control/DECISIONS.md + IDEAS.md + REVIEWS.md + PROJECT_STATE）
  */
-import { STYLES, formatTimeText, truncateText } from '../core/constants.js'
+import { STYLES, formatTimeText } from '../core/constants.js'
 
 /** 动作 → 视觉主题。 */
 const ACTION_THEME = {

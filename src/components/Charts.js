@@ -163,7 +163,7 @@ export function renderDonutChart(h, props) {
               flex: '0 0 auto',
             },
           }),
-          h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, seg.label),
+          h('span', { style: { flex: '1 1 auto', whiteSpace: 'normal', overflowWrap: 'anywhere' } }, seg.label),
           h(
             'b',
             {
@@ -234,9 +234,8 @@ export function renderModuleProgressBars(h, props) {
               style: {
                 fontWeight: 600,
                 color: 'var(--rdw-text)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
+                whiteSpace: 'normal',
+                overflowWrap: 'anywhere',
               },
             },
             `${m.id} ${m.name}`,
@@ -320,7 +319,8 @@ export function renderPhaseStepper(h, props) {
             fontSize: 11,
             fontWeight: isCurrent ? 600 : 500,
             color: textColor,
-            whiteSpace: 'nowrap',
+            whiteSpace: 'normal',
+            overflowWrap: 'anywhere',
             border: isCurrent ? '1px solid color-mix(in srgb,var(--rdw-accent) 30%,transparent)' : '1px solid transparent',
           },
         },

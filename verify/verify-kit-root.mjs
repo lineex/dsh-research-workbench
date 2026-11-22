@@ -6,7 +6,7 @@
  * 上一级就是 `node_modules`，于是 CLI 路径变成 `node_modules/tools/dag.mjs` —— 不存在，
  * 界面直接报「status CLI 失败 / list CLI 失败 / Cannot find module」。
  *
- * 本脚本复制 lib/ + kit/ 到临时 `node_modules/<pkg>/` 结构，然后真的加载 host.js
+ * 本脚本复制完整 lib/ + kit/ 到临时 `node_modules/<pkg>/` 结构，然后真的加载 host.js
  * 读取 kitRootForTest()，断言：
  *   ① kitRoot 指向包内 `kit/`，不是 node_modules；
  *   ② `<kitRoot>/tools/dag.mjs` 真的存在且能跑 `--help`。
@@ -42,8 +42,7 @@ else bad('package.json files 未包含 kit/（npm pack 会漏掉自带 CLI）')
 const sim = mkdtempSync(join(os.tmpdir(), 'kitroot-'))
 const pkgDir = join(sim, 'node_modules', 'dsh-research-workbench')
 try {
-  mkdirSync(join(pkgDir, 'lib'), { recursive: true })
-  copyFileSync(join(ROOT, 'lib', 'host.js'), join(pkgDir, 'lib', 'host.js'))
+  cpSync(join(ROOT, 'lib'), join(pkgDir, 'lib'), { recursive: true })
   cpSync(join(ROOT, 'kit'), join(pkgDir, 'kit'), { recursive: true })
 
   // 旧逻辑会找 `node_modules/tools/dag.mjs`，这里必须不存在（否则测不出问题）

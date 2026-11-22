@@ -30,6 +30,8 @@ import {
   isValidNodeId,
   isValidSlug,
   isValidStream,
+  suggestNextBranchId,
+  suggestNextModuleId,
 } from './core/constants.js'
 import { RDW_SKELETON_CSS, RDW_THEME_CSS, RDW_THEME_PRESET_CSS, RDW_THEME_IDS } from './core/theme.js'
 import {
@@ -56,6 +58,8 @@ import {
   settleRun,
   fetchGoalCard,
   postGoalCard,
+  postMainlineCreate,
+  postMainlinePlan,
 } from './core/api.js'
 import { renderHeader } from './components/Header.js'
 import { renderCommandBar } from './components/CommandBar.js'
@@ -63,7 +67,7 @@ import { renderContextMenu, renderHoverCard, renderInlineSprout, mi, sep, sub } 
 import { renderToast } from './components/Toast.js'
 import { renderProjectBar } from './components/ProjectBar.js'
 import { renderCreateDialog, renderReasonDialog } from './components/ReasonDialog.js'
-import { renderSproutDialog, renderGraftDialog, renderModuleDialog } from './components/FishboneDialogs.js'
+import { renderSproutDialog, renderGraftDialog, renderModuleDialog, renderMainlinePlanDialog } from './components/FishboneDialogs.js'
 import { renderResultsView } from './views/ResultsView.js'
 import { renderContentView, renderIdeaDialog, renderFileModal, renderBranchWorkModal } from './views/ContentView.js'
 import { renderFishboneView } from './views/FishboneView.js'
@@ -77,7 +81,17 @@ import { renderControlView } from './views/ControlView.js'
 import { renderEngineeringView } from './views/EngineeringView.js'
 import { renderProjectsHubView } from './views/ProjectsHubView.js'
 import { renderGoalCardView } from './components/GoalCardView.js'
-import { buildGoalDiscussionPrompt } from './core/goal-skills.js'
+import { buildGoalDiscussionPrompt, buildMainlineDiscussionPrompt } from './core/goal-skills.js'
+
+function normalizeProjectRoot(root) {
+  return String(root || '').trim().toLowerCase()
+}
+
+function sameProjectRoot(left, right) {
+  const normalizedLeft = normalizeProjectRoot(left)
+  const normalizedRight = normalizeProjectRoot(right)
+  return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight)
+}
 
 /** 从 /state 响应里取出项目快照；缺字段时用 statusRaw 兜底。 */
 function extractProjectState(server) {
@@ -133,7 +147,7 @@ function hostMessage(payload) {
     parts.push(`exit=${payload.exitCode}`)
   }
   const stderr = typeof payload.stderr === 'string' ? payload.stderr.trim() : ''
-  if (stderr) parts.push(stderr.split('\n').slice(0, 3).join(' ').slice(0, 300))
+  if (stderr) parts.push(stderr.replace(/\s+/g, ' ').trim())
   if (parts.length === 0 && typeof payload.status === 'string') parts.push(`状态：${payload.status}`)
   return parts.join('：')
 }
@@ -209,6 +223,8 @@ export function createWorkbenchPanel(React) {
     const hostService = injected.service && typeof injected.service === 'object' ? injected.service : null
     // 宿主传入的原生会话节点：整页框架下必须由业务页自己安置（规范 4.2）。
     const conversationNode = injected.conversation || null
+    // 会话切换后强制重读宿主当前会话（订阅不可用的旧宿主/验收桩也能刷新状态）。
+    const [, setHostSessionTick] = React.useState(0)
 
     const [projectInput, setProjectInput] = React.useState(
       typeof injected.project === 'string' && injected.project ? injected.project : initialProject && initialProject.root ? initialProject.root : '',
@@ -249,6 +265,12 @@ export function createWorkbenchPanel(React) {
     const [goalDraft, setGoalDraft] = React.useState({ card: {}, layers: [] })
     const [goalMeta, setGoalMeta] = React.useState({ goal: '', missing: [], falsifiable: false, loaded: false })
     const [goalBusy, setGoalBusy] = React.useState(false)
+    const goalDraftRef = React.useRef({ project: '', draft: goalDraft, dirty: false })
+    const [mainlineBusy, setMainlineBusy] = React.useState(false)
+    const [mainlineRun, setMainlineRun] = React.useState(null)
+    const mainlineRequestRef = React.useRef(null)
+    // v3.11 讨论式主线：null=关闭；打开后保存研究类型、草案、讨论记录与阶段。
+    const [mainlinePlan, setMainlinePlan] = React.useState(null)
     const [fishbone, setFishbone] = React.useState(null)
     const [fishboneLoading, setFishboneLoading] = React.useState(false)
     const [fishboneError, setFishboneError] = React.useState('')
@@ -356,6 +378,12 @@ export function createWorkbenchPanel(React) {
     const [msgSprout, setMsgSprout] = React.useState(null)   // { excerpt, x, y }
     const [middleTab, setMiddleTab] = React.useState('chat') // 'chat' | 'trace'
     const [middleMode, setMiddleMode] = React.useState('auto') // 'auto' | 'native'
+    // v3.10.2 长文本折叠：目标卡目标正文与任务综合条任务说明默认收起，避免挤占版面。
+    const [collapsedText, setCollapsedText] = React.useState({ goal: true, brief: true })
+    const toggleCollapsedText = (key) => {
+      if (key !== 'goal' && key !== 'brief') return
+      setCollapsedText((previous) => Object.assign({}, previous, { [key]: !previous[key] }))
+    }
     const [ribWorkData, setRibWorkData] = React.useState(null) // 当前激活分支的工作区数据（指令/轨迹/产物）
 
     /* v3.5 交互系统 2.0：右键菜单 / 速览卡 / 内联分叉 / 回收站 / 撤销栈 */
@@ -368,9 +396,28 @@ export function createWorkbenchPanel(React) {
     const [shellRef, shellWidth] = useContainerWidth()
     const alive = React.useRef(true)
     const sessionRequestId = React.useRef(0)
+    const refreshHostSession = () => {
+      if (!alive.current) return
+      setHostSessionTick((tick) => tick + 1)
+    }
 
     const project = extractProjectState(server)
     const rootPath = (project && project.root) || String(projectInput || '').trim()
+    const currentRootRef = React.useRef(rootPath)
+    const renderedRootRef = React.useRef(rootPath)
+    // 导航开始即可更新 currentRootRef；旧页面的中间重绘不能把它改回旧项目。
+    if (renderedRootRef.current !== rootPath) {
+      renderedRootRef.current = rootPath
+      currentRootRef.current = rootPath
+    }
+    const getWorkbenchId = () => {
+      // 与宿主 Frame 同源：会话归属按目录身份 entry.id 判定，active 只作兜底。
+      const entryId = injected.entry?.id
+      if (typeof entryId === 'string' && entryId) return entryId
+      const active = hostService?.state?.active
+      if (typeof active === 'string' && active) return active
+      return 'lineex/dsh-research-workbench'
+    }
     const createEnabled = hostSupportsCreate(health)
     const showHostUpgradeNotice = Boolean(health && Array.isArray(health.actions) && !createEnabled)
     const resultsAvailable = hostSupportsAction(health, 'results')
@@ -382,7 +429,9 @@ export function createWorkbenchPanel(React) {
       ? BRIDGE_LABELS[busy.slice('bridge:'.length)] || busy
       : busy === 'content'
         ? '刷新内容'
-        : ACTION_LABELS[busy] || busy
+        : busy === 'mainline-auto'
+          ? 'AI 创建研究主线'
+          : ACTION_LABELS[busy] || busy
 
     const applyState = React.useCallback((payload) => {
       if (!payload || typeof payload !== 'object' || payload.ok === false) return
@@ -403,24 +452,32 @@ export function createWorkbenchPanel(React) {
     const refresh = React.useCallback(
       async (target) => {
         const requested = typeof target === 'string' ? target.trim() : ''
+        if (requested) currentRootRef.current = requested
+        const isCurrent = () => alive.current && (!requested || sameProjectRoot(currentRootRef.current, requested))
+        let applied = false
         if (alive.current) {
           setLoading(true)
           setError('')
         }
         try {
           const payload = await fetchState(requested)
-          if (!alive.current) return payload
+          if (!isCurrent()) return payload
           if (!payload || payload.ok === false) {
             setError(hostMessage(payload) || '读取项目状态失败')
             return payload
           }
+          currentRootRef.current = rootFromPayload(payload, requested)
+          applied = true
           applyState(payload)
           return payload
         } catch (problem) {
-          if (alive.current) setError(networkMessage(problem))
+          if (isCurrent()) setError(networkMessage(problem))
           return null
         } finally {
-          if (alive.current) setLoading(false)
+          if (isCurrent()) {
+            setLoading(false)
+            if (!applied) currentRootRef.current = renderedRootRef.current
+          }
         }
       },
       [applyState],
@@ -736,6 +793,11 @@ export function createWorkbenchPanel(React) {
           setSproutDialog(null)
           return
         }
+        // 方案讨论弹窗：正在写入时不允许用 Esc 关闭，避免半途丢失进度。
+        if (mainlinePlan && mainlinePlan.phase !== 'creating') {
+          setMainlinePlan(null)
+          return
+        }
         if (moduleDialog) {
           setModuleDialog(null)
           return
@@ -780,7 +842,15 @@ export function createWorkbenchPanel(React) {
         return () => window.removeEventListener('keydown', onKeyDown)
       }
       return undefined
-    }, [sproutDialog, graftDialog, moduleDialog, themeOpen, fileModal, branchWorkModal, sessionView, ideaDialog, contentDetail, createDialog, dialog, detail, paletteOpen, slideTab, ctxMenu, inlineSprout, recycleOpen, shortcutsOpen, msgSprout])
+    }, [sproutDialog, graftDialog, moduleDialog, themeOpen, fileModal, branchWorkModal, sessionView, ideaDialog, contentDetail, createDialog, dialog, detail, paletteOpen, slideTab, ctxMenu, inlineSprout, recycleOpen, shortcutsOpen, msgSprout, mainlinePlan])
+
+    // 项目切换后关闭旧项目的方案讨论：旧草案不属于新项目，不能当作新项目方案确认。
+    const planRootRef = React.useRef(rootPath)
+    React.useEffect(() => {
+      if (planRootRef.current === rootPath) return
+      planRootRef.current = rootPath
+      setMainlinePlan((previousPlan) => (previousPlan && previousPlan.phase !== 'creating' ? null : previousPlan))
+    }, [rootPath])
 
     /* --------------------------------------------------- /run 动作执行 */
 
@@ -800,9 +870,10 @@ export function createWorkbenchPanel(React) {
         const started = await postAction(outgoing)
         if (!alive.current) return { ok: false, run: null }
         if (!started || started.ok === false) {
-          setError(hostMessage(started) || `执行「${ACTION_LABELS[action] || action}」失败`)
+          const message = hostMessage(started) || `执行「${ACTION_LABELS[action] || action}」失败`
+          setError(message)
           setRun(null)
-          return { ok: false, run: null }
+          return { ok: false, run: null, error: started, message }
         }
         setRun(started.run || null)
         let finished = started.run || null
@@ -814,10 +885,18 @@ export function createWorkbenchPanel(React) {
         }
         if (options.skipRefresh !== true) await refreshStateAndData(target)
         await loadRuns()
+        if (!finished || finished.status !== 'succeeded') {
+          const message = finished && finished.status === 'running'
+            ? '运行仍在进行，尚未确认创建成功；请稍后检查运行记录'
+            : hostMessage(finished) || `执行「${ACTION_LABELS[action] || action}」未成功`
+          setError(message)
+          return { ok: false, run: finished, error: finished, message }
+        }
         return { ok: true, run: finished }
       } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
-        return { ok: false, run: null }
+        const message = networkMessage(problem)
+        if (alive.current) setError(message)
+        return { ok: false, run: null, message }
       } finally {
         if (alive.current) setBusy('')
       }
@@ -851,7 +930,7 @@ export function createWorkbenchPanel(React) {
         await loadRuns()
         if (finished && finished.status === 'failed') {
           const detailText = finished.stderr || finished.stdout || ''
-          setError(`网络操作失败：${String(detailText).slice(0, 300)}`)
+          setError(`网络操作失败：${String(detailText)}`)
           return { ok: false, run: finished }
         }
         return { ok: true, run: finished }
@@ -952,10 +1031,6 @@ export function createWorkbenchPanel(React) {
       const tag = String(current.tag || '').trim()
       if (!text) {
         setIdeaDialog(Object.assign({}, current, { error: '想法内容不能为空' }))
-        return
-      }
-      if (text.length > 2000) {
-        setIdeaDialog(Object.assign({}, current, { error: '想法内容不能超过 2000 字' }))
         return
       }
       if (tag && !/^[A-Za-z0-9._-]{1,40}$/.test(tag)) {
@@ -1077,15 +1152,18 @@ export function createWorkbenchPanel(React) {
         setGoalMeta({ goal: '', missing: [], falsifiable: false, loaded: true })
         return
       }
+      const target = rootPath
       setGoalBusy(true)
       try {
-        const payload = await fetchGoalCard(rootPath)
-        if (!alive.current) return
+        const payload = await fetchGoalCard(target)
+        if (!alive.current || !sameProjectRoot(currentRootRef.current, target)) return
         if (payload && payload.ok) {
-          setGoalDraft({
+          const draft = {
             card: payload.card && typeof payload.card === 'object' ? payload.card : {},
             layers: Array.isArray(payload.layers) ? payload.layers : [],
-          })
+          }
+          goalDraftRef.current = { project: target, draft, dirty: false }
+          setGoalDraft(draft)
           setGoalMeta({
             goal: typeof payload.goal === 'string' ? payload.goal : '',
             missing: Array.isArray(payload.missing) ? payload.missing : [],
@@ -1113,22 +1191,26 @@ export function createWorkbenchPanel(React) {
 
     /** 编辑一个卡字段（只改本地草稿，不落盘——落盘由 onSyncGoal / 失焦自动保存触发）。 */
     const changeGoalField = (key, value) => {
-      setGoalDraft((previous) => ({
+      const previous = goalDraftRef.current.draft
+      const draft = {
         card: Object.assign({}, previous.card, { [key]: value }),
         layers: previous.layers.slice(),
-      }))
+      }
+      goalDraftRef.current = { project: rootPath, draft, dirty: true }
+      setGoalDraft(draft)
     }
 
     /** 编辑某层的假设或翻转（同时存在 entry 里，key 是层 id）。 */
     const changeGoalLayer = (layerId, patch) => {
-      setGoalDraft((previous) => {
-        const list = previous.layers.slice()
-        const index = list.findIndex((entry) => entry && entry.id === layerId)
-        const merged = Object.assign({ id: layerId }, index >= 0 ? list[index] : {}, patch || {})
-        if (index >= 0) list[index] = merged
-        else list.push(merged)
-        return { card: previous.card, layers: list }
-      })
+      const previous = goalDraftRef.current.draft
+      const list = previous.layers.slice()
+      const index = list.findIndex((entry) => entry && entry.id === layerId)
+      const merged = Object.assign({ id: layerId }, index >= 0 ? list[index] : {}, patch || {})
+      if (index >= 0) list[index] = merged
+      else list.push(merged)
+      const draft = { card: previous.card, layers: list }
+      goalDraftRef.current = { project: rootPath, draft, dirty: true }
+      setGoalDraft(draft)
     }
 
     /**
@@ -1141,19 +1223,21 @@ export function createWorkbenchPanel(React) {
         return
       }
       const settings = options && typeof options === 'object' ? options : {}
+      const target = rootPath
       setGoalBusy(true)
       setError('')
       try {
-        const draft = goalDraft
+        const draft = goalDraftRef.current.draft
         const payload = await postGoalCard({
-          project: rootPath,
+          project: target,
           card: draft.card,
           layers: draft.layers,
           // syncGoal=false 只存卡（自动保存用），true 时把摘要写回 project.goal
           syncGoal: settings.syncGoal !== false,
         })
-        if (!alive.current) return
+        if (!alive.current || !sameProjectRoot(currentRootRef.current, target)) return
         if (payload && payload.ok) {
+          if (goalDraftRef.current.draft === draft) goalDraftRef.current.dirty = false
           setGoalMeta({
             goal: typeof payload.goal === 'string' ? payload.goal : goalMeta.goal,
             missing: Array.isArray(payload.missing) ? payload.missing : [],
@@ -1182,7 +1266,7 @@ export function createWorkbenchPanel(React) {
 
     /**
      * 组件级的「把文本写进宿主会话输入框」：多通道尽力而为。
-     * 提取到组件作用域，供分支上下文注入与「研究目标讨论」共用（原先只存在于分支挂载函数内部）。
+     * 只接受显式且当前激活的目标会话；失败恢复由调用方负责，不隐式改写剪贴板。
      * 返回是否至少写成功一处。
      */
     const injectTextToComposer = React.useCallback(
@@ -1192,12 +1276,20 @@ export function createWorkbenchPanel(React) {
         // v3.29：优先用**调用方指定的目标会话**。
         // 之前只用「当前会话」，而切换会话是异步的——点分支后立刻注入，
         // 文本会落到上一个会话的草稿里，表现为「对话框默认输入的上下文错误」。
-        const curSession =
-          (typeof sessionIdHint === 'string' && sessionIdHint.trim() ? sessionIdHint.trim() : '') ||
-          (hostService && typeof hostService.currentSession === 'function' ? hostService.currentSession() : null) ||
-          (hostService && hostService.lastSession) ||
-          (hostService && hostService.nativeLocation && hostService.nativeLocation.sessionId) ||
-          null
+        const explicitSession = typeof sessionIdHint === 'string' && sessionIdHint.trim() ? sessionIdHint.trim() : ''
+        const curSession = explicitSession || null
+        const isTargetActive = () => {
+          try {
+            return Boolean(explicitSession && hostService &&
+              typeof hostService.currentSession === 'function' &&
+              hostService.currentSession() === explicitSession)
+          } catch {
+            return false
+          }
+        }
+        // Only the host's current-session API confirms activation; last/native IDs are stale-prone.
+        // Refuse every channel, including localStorage and Cordis, without an explicit active target.
+        if (!isTargetActive()) return false
         // 1. localStorage 草案（DSH 的持久化 store 会读它）
         if (typeof localStorage !== 'undefined' && curSession) {
           try {
@@ -1213,7 +1305,7 @@ export function createWorkbenchPanel(React) {
         }
         // 2. Cordis 内部 conversation.input.setDraft
         try {
-          if (hostService && hostService.ctx && curSession) {
+          if (isTargetActive() && hostService && hostService.ctx && curSession) {
             const sessions = hostService.ctx.get('sessions')
             if (sessions && typeof sessions.binding === 'function') {
               const binding = sessions.binding(curSession)
@@ -1229,8 +1321,8 @@ export function createWorkbenchPanel(React) {
             }
           }
         } catch {}
-        // 3. DOM 注入（textarea / Lexical contenteditable）
-        if (typeof document !== 'undefined') {
+        // 3. DOM 注入（textarea / Lexical contenteditable）。
+        if (typeof document !== 'undefined' && isTargetActive()) {
           const candidates = Array.from(
             document.querySelectorAll(
               [
@@ -1275,12 +1367,6 @@ export function createWorkbenchPanel(React) {
             } catch {}
           }
         }
-        // 4. 剪贴板兜底
-        try {
-          if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).catch(() => {})
-          }
-        } catch {}
         return done
       },
       [hostService],
@@ -1317,13 +1403,10 @@ export function createWorkbenchPanel(React) {
     /**
      * v3.12：在工作台内直接发起「研究目标讨论会话」。
      *
-     * 与 copyGoalPrompt 的区别：不再只给剪贴板，而是
-     *   1) 把两份技能脚手架（zhuanz-thinking-framework 八层 + good-question 判据/否决规则）
-     *      拼成一段可直接开跑的首轮请求；
-     *   2) 挂载当前宿主会话并把这段请求写进它的输入框（复用 applyToComposer 的多通道注入，
-     *      含 localStorage draft / Cordis conversation.input.setDraft / DOM 注入 / 剪贴板兜底）；
-     *   3) 用户按回车即开始讨论，讨论结论再回到目标卡「好问题卡」字段，最后由 composeGoalFromCard
-     *      写成正式研究目标。
+     * 与 copyGoalPrompt 的区别：先恢复或新建目标绑定会话，只有确认其已激活后才注入脚手架；
+     * 会话无法创建或确认时，仅复制提示词或展示在文件弹层，供用户手动粘贴。
+     * 用户按回车开始讨论，结论再回到目标卡「好问题卡」字段，最后由 composeGoalFromCard
+     * 写成正式研究目标。
      */
     const startGoalDiscussion = async () => {
       const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
@@ -1333,29 +1416,37 @@ export function createWorkbenchPanel(React) {
         draft: (goalDraft.card && goalDraft.card.title) || '',
       })
       // v3.18：研究目标也绑定自己的会话——点过就恢复那轮讨论的历史，没点过才新建。
-      const goalSession = await openSessionForNode('goal', { label: '研究目标讨论', contextText: prompt })
+      const goalSession = await openSessionForNode('goal', {
+        label: '研究目标讨论',
+        contextText: prompt,
+        alwaysInject: true,
+      })
       if (goalSession) {
-        setToast('研究目标讨论：已打开该目标专属会话，两套技能脚手架已写入输入框，按回车开始讨论')
+        setToast('研究目标讨论：已打开该目标专属会话，讨论提示词已写入输入框，按回车开始讨论')
         return
       }
-      // 兜底（宿主没有 ensureSession 能力时）：仍然展开右侧并把提示词写进去
+      // 目标会话创建、激活或注入失败时，只提供提示词供手动恢复。
+      // 不绑定任意当前会话，也不向当前/最近会话自动写入目标上下文。
+      let copied = false
       try {
-        await attachCurrentSession()
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(prompt)
+          copied = true
+        }
       } catch {
-        /* 挂载失败不阻断：仍尝试写输入框 */
+        /* clipboard unavailable; show the complete prompt below */
       }
-      const writeWithRetry = async (attempt = 0) => {
-        if (injectTextToComposer(prompt)) return true
-        if (attempt >= 6) return false
-        await new Promise((done) => setTimeout(done, 120))
-        return writeWithRetry(attempt + 1)
+      if (copied) {
+        setToast('未能创建或确认研究目标专属会话；讨论提示词已复制，请打开并绑定目标会话后手动粘贴')
+      } else {
+        setFileModal({
+          path: '研究目标讨论提示词.md',
+          loading: false,
+          data: { content: prompt, encoding: 'utf8', size: prompt.length },
+          error: '',
+        })
+        setToast('未能创建或确认研究目标专属会话；已打开提示词，请先绑定目标会话再手动粘贴')
       }
-      const written = await writeWithRetry()
-      setToast(
-        written
-          ? '研究目标讨论已就绪：右侧原生对话框已打开，两套技能脚手架已写入输入框，按回车开始讨论'
-          : '已打开右侧对话框，但输入框暂不可写：提示词已复制到剪贴板，粘贴即可开始',
-      )
     }
 
     const onDirectiveChange = (text) => {
@@ -1423,13 +1514,31 @@ export function createWorkbenchPanel(React) {
       const moduleId = opts.module || (rib && rib.module) || selectedModule || (spine[0] && spine[0].id) || ''
       if (!moduleId || !ribId) return null
 
-      const myId = (injected.entry && injected.entry.id) || 'zhuanz/research-dag-workbench'
-      const curSession =
-        (typeof hostService?.currentSession === 'function' ? hostService.currentSession() : null) ||
-        hostService?.lastSession ||
-        hostService?.nativeLocation?.sessionId ||
-        hostService?.state?.recentSessions?.[myId] ||
-        null
+      const myId = getWorkbenchId()
+      const activeSession = () => {
+        try {
+          return typeof hostService?.currentSession === 'function' ? hostService.currentSession() : ''
+        } catch {
+          return ''
+        }
+      }
+      const ownsActiveSession = (sessionId) => {
+        if (!sessionId || activeSession() !== sessionId) return false
+        const owner = hostService?.state?.sessionBindings?.[sessionId]
+        if (owner !== undefined && owner !== null && owner !== '' && owner !== myId) return false
+        try {
+          return owner === myId ||
+            (typeof hostService?.ownsSession === 'function' && hostService.ownsSession(sessionId))
+        } catch {
+          return false
+        }
+      }
+      const currentSession = activeSession()
+      if (!ownsActiveSession(currentSession)) {
+        setToast('当前会话未绑定到本工作台；为避免串入其他对话，未注入分支上下文，请先绑定目标会话')
+        return false
+      }
+      const curSession = currentSession
 
       // 快速前置构造 prompt（确保点击后 0ms 立即注入输入框）
       const modObj = spine.find((m) => m.id === moduleId) || {}
@@ -1445,113 +1554,22 @@ export function createWorkbenchPanel(React) {
         `项目：${projTitle}`,
         `当前阶段主支：${modName} [${moduleId}]`,
         `当前探索分支：${ribName} [${ribId}]`,
-        brief ? `任务目标简报：\n${brief.slice(0, 300)}` : '',
-        ctxText ? `\n--- 上下文档案核心快照 (CONTEXT.md) ---\n${ctxText.slice(0, 1500)}...` : '',
+        brief ? `任务目标简报：\n${brief}` : '',
+        ctxText ? `\n--- 上下文档案核心快照 (CONTEXT.md) ---\n${ctxText}` : '',
         `\n请依据上述已挂载的研究上下文与输入产物，开始推进该分支的分析任务。`,
       ].filter(Boolean).join('\n')
 
       const applyToComposer = (text) => {
-        let done = false
-        // 1. 同步写入 localStorage 保证 DSH 的持久化 store 生效
-        if (typeof localStorage !== 'undefined' && curSession) {
-          try {
-            const key = `dsh.conversation.${curSession}`
-            const raw = localStorage.getItem(key)
-            let stored = {}
-            try { if (raw) stored = JSON.parse(raw) } catch {}
-            stored.draft = text
-            localStorage.setItem(key, JSON.stringify(stored))
-          } catch {}
-        }
-
-        // 2. 尝试 Cordis 内部 Sessions -> conversation.input
-        try {
-          if (hostService && hostService.ctx) {
-            const sessions = hostService.ctx.get('sessions')
-            if (sessions && curSession) {
-              const binding = typeof sessions.binding === 'function' ? sessions.binding(curSession) : null
-              const actx = binding && binding.ctx
-              if (actx) {
-                const conv = actx.get('conversation')
-                const shell = conv && conv.input && typeof conv.input.for === 'function' ? conv.input.for(actx) : null
-                if (shell && typeof shell.setDraft === 'function') {
-                  shell.setDraft(text)
-                  done = true
-                }
-              }
-            }
-          }
-        } catch {}
-
-        // 3. 全局扫描原生会话中的 composer（支持 Lexical contenteditable 与 textarea）
-        if (typeof document !== 'undefined') {
-          const candidates = Array.from(document.querySelectorAll([
-            '.rdw-native-slot [contenteditable="true"]',
-            '.rdw-native-slot [role="textbox"]',
-            '.rdw-native-slot textarea',
-            '[data-composer-card] [contenteditable="true"]',
-            '[data-input-scroll] [contenteditable="true"]',
-            'div[contenteditable="true"][role="textbox"]',
-            'div[contenteditable="true"]',
-            'textarea',
-          ].join(', ')))
-
-          const target = candidates.find((el) => el && (el.offsetWidth > 0 || el.offsetHeight > 0)) || candidates[0]
-          if (target) {
-            target.focus()
-            if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
-              target.value = text
-              target.dispatchEvent(new Event('input', { bubbles: true }))
-              target.dispatchEvent(new Event('change', { bubbles: true }))
-              done = true
-            } else {
-              // Lexical / ContentEditable: 使用 Chromium 原生 execCommand('insertText') 驱动 Lexical beforeinput 监听
-              try {
-                const sel = window.getSelection()
-                const range = document.createRange()
-                range.selectNodeContents(target)
-                sel.removeAllRanges()
-                sel.addRange(range)
-                done = document.execCommand('insertText', false, text)
-              } catch {}
-
-              if (!done) {
-                try {
-                  const inputEvent = new InputEvent('beforeinput', {
-                    bubbles: true,
-                    cancelable: true,
-                    inputType: 'insertText',
-                    data: text,
-                  })
-                  target.dispatchEvent(inputEvent)
-                  target.dispatchEvent(new Event('input', { bubbles: true }))
-                  done = true
-                } catch {}
-              }
-
-              if (!done && (!target.innerText || !target.innerText.trim())) {
-                try {
-                  target.innerText = text
-                  target.dispatchEvent(new Event('input', { bubbles: true }))
-                  done = true
-                } catch {}
-              }
-            }
-          }
-        }
-
-        // 4. 写入剪贴板作为 100% 兜底备份
-        try {
-          if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            navigator.clipboard.writeText(text).catch(() => {})
-          }
-        } catch {}
-
-        return done
+        if (!ownsActiveSession(curSession)) return false
+        return injectTextToComposer(text, curSession)
       }
 
-      // 立即在前端注入预备 prompt
-      applyToComposer(fallbackPrompt)
+      // 立即在前端注入预备 prompt；每次写入都重新确认目标仍是当前会话。
+      const injected = applyToComposer(fallbackPrompt)
+      if (!injected) {
+        setToast('目标会话已切换或未确认，未注入分支上下文；请先回到已绑定会话后重试')
+        return false
+      }
 
       // 后台异步请求后端生成更完整的上下文并同步工作区文件
       if (rootPath) {
@@ -1565,7 +1583,7 @@ export function createWorkbenchPanel(React) {
       }
 
       if (!opts.auto) {
-        setToast(`已将 [${ribId} · ${ribName}] 上下文注入会话框（已就绪并同步剪贴板）`)
+        setToast(`已将 [${ribId} · ${ribName}] 上下文注入会话框`)
       }
       return true
     }, [rootPath, selectedRib, selectedModule, fishbone, ribWorkData, hostService, injected.entry])
@@ -1586,8 +1604,8 @@ export function createWorkbenchPanel(React) {
       const mod = spineList.find((m) => m.id === moduleId)
       const moduleName = mod ? (mod.name || mod.id) : moduleId
 
-      // 自动提取名称（前24个字）
-      let autoName = excerpt.replace(/^[#\s*`>-]+/, '').split(/[\n。！？!?]/)[0].trim().slice(0, 24)
+      // 自动提取名称
+      let autoName = excerpt.replace(/^[#\s*`>-]+/, '').split(/[\n。！？!?]/)[0].trim()
       if (!autoName) autoName = '对话分叉探索'
 
       // 自动生成下一个合规分支 ID（如 B40-04）
@@ -1624,7 +1642,7 @@ export function createWorkbenchPanel(React) {
             origin: {
               kind: 'message',
               anchor: {
-                messageExcerpt: excerpt.slice(0, 300),
+                messageExcerpt: excerpt,
                 createdAt: new Date().toISOString(),
               },
             },
@@ -1828,13 +1846,13 @@ export function createWorkbenchPanel(React) {
     // 同步项目登记簿
     React.useEffect(() => {
       if (project && project.root && project.exists !== false && project.isDag !== false) {
-        const norm = String(project.root).trim().toLowerCase()
+        const root = String(project.root).trim()
         // 关键防护 1：若已被移入回收站，严禁将其自动加回登记簿
-        const inTrash = projectsTrash.some((tp) => tp && tp.root && String(tp.root).trim().toLowerCase() === norm)
+        const inTrash = projectsTrash.some((tp) => tp && sameProjectRoot(tp.root, root))
         if (inTrash) return
 
         setProjectsRegistry((prev) => {
-          const existing = prev.filter((p) => p.root && String(p.root).trim().toLowerCase() !== norm)
+          const existing = prev.filter((p) => !sameProjectRoot(p && p.root, root))
           const totalRibsCount = (project.branches && project.branches.length) || (fishbone && fishbone.totals && fishbone.totals.ribs) || 13
           const acceptedRibsCount = (project.accepted && project.accepted.length) || (fishbone && fishbone.totals && fishbone.totals.accepted) || 8
           const completion = totalRibsCount > 0 ? Math.round((acceptedRibsCount / totalRibsCount) * 100) : 62
@@ -1900,15 +1918,14 @@ export function createWorkbenchPanel(React) {
     }
 
     /** 用户在确认弹窗点击“移入回收站” */
-    const confirmRemoveProject = (proj) => {
+    const confirmRemoveProject = async (proj) => {
       if (!proj) return
       const targetProj = Object.assign({}, proj, {
         deletedAt: new Date().toISOString(),
       })
       // 1. 存入回收站
       setProjectsTrash((prev) => {
-        const norm = String(targetProj.root || '').trim().toLowerCase()
-        const filtered = prev.filter((p) => p && p.root && String(p.root).trim().toLowerCase() !== norm)
+        const filtered = prev.filter((p) => !sameProjectRoot(p && p.root, targetProj.root))
         const next = [targetProj, ...filtered]
         try {
           if (typeof localStorage !== 'undefined') localStorage.setItem('rdw_projects_trash', JSON.stringify(next))
@@ -1917,32 +1934,48 @@ export function createWorkbenchPanel(React) {
       })
       // 2. 从活跃登记簿移除
       setProjectsRegistry((prev) => {
-        const norm = String(targetProj.root || '').trim().toLowerCase()
-        const next = prev.filter((p) => p && p.root && String(p.root).trim().toLowerCase() !== norm && p.id !== targetProj.id)
+        const next = prev.filter((p) => !sameProjectRoot(p && p.root, targetProj.root))
         try {
           if (typeof localStorage !== 'undefined') localStorage.setItem('rdw_projects_registry', JSON.stringify(next))
         } catch {}
         return next
       })
-      // 3. 关键防护 2：若当前活跃项目就是被移除的项目，卸载上下文避免被 useEffect 自动加回
-      if (rootPath && targetProj.root && String(rootPath).trim().toLowerCase() === String(targetProj.root).trim().toLowerCase()) {
+      // 3. 若当前活跃项目就是被移除的项目，卸载上下文并清除持久化默认路径
+      const removingActiveProject = sameProjectRoot(rootPath, targetProj.root)
+      if (removingActiveProject) {
         setProjectInput('')
-        setRootPath('')
-        setServer((prev) => (prev ? Object.assign({}, prev, { project: null }) : prev))
+        setServer(null)
+        setConfig(null)
         setFishbone(null)
+        setResults(null)
+        setContent(null)
+        setLeaderLog(null)
+        setContentDetail(null)
+        setSessionView(null)
+        setSelectedModule(null)
+        setSelectedRib(null)
         setView('hub')
       }
       setProjectDeleteDialog(null)
       setToast(`已将「${targetProj.title || targetProj.id}」移入回收站（可随时在左侧回收站还原）`)
+      if (removingActiveProject) {
+        try {
+          const payload = await saveConfig('')
+          if (alive.current && (!payload || !payload.ok)) {
+            setError(`${hostMessage(payload) || '清除默认项目配置失败'}；重新打开工作台时可能再次加载该项目`)
+          }
+        } catch (problem) {
+          if (alive.current) setError(`${networkMessage(problem)}；重新打开工作台时可能再次加载该项目`)
+        }
+      }
     }
 
     /** 从回收站还原课题 */
     const restoreProjectFromTrash = (proj) => {
       if (!proj) return
-      const norm = String(proj.root || '').trim().toLowerCase()
       // 1. 从回收站移除
       setProjectsTrash((prev) => {
-        const next = prev.filter((p) => p && p.root && String(p.root).trim().toLowerCase() !== norm)
+        const next = prev.filter((p) => !sameProjectRoot(p && p.root, proj.root))
         try {
           if (typeof localStorage !== 'undefined') localStorage.setItem('rdw_projects_trash', JSON.stringify(next))
         } catch {}
@@ -1950,7 +1983,7 @@ export function createWorkbenchPanel(React) {
       })
       // 2. 加回活跃登记簿
       setProjectsRegistry((prev) => {
-        const existing = prev.filter((p) => p && p.root && String(p.root).trim().toLowerCase() !== norm)
+        const existing = prev.filter((p) => !sameProjectRoot(p && p.root, proj.root))
         const restored = Object.assign({}, proj)
         delete restored.deletedAt
         const next = [restored, ...existing]
@@ -1972,9 +2005,8 @@ export function createWorkbenchPanel(React) {
     /** 确认彻底清除记录 */
     const confirmPurgeProject = (proj) => {
       if (!proj) return
-      const norm = String(proj.root || '').trim().toLowerCase()
       setProjectsTrash((prev) => {
-        const next = prev.filter((p) => p && p.root && String(p.root).trim().toLowerCase() !== norm)
+        const next = prev.filter((p) => !sameProjectRoot(p && p.root, proj.root))
         try {
           if (typeof localStorage !== 'undefined') localStorage.setItem('rdw_projects_trash', JSON.stringify(next))
         } catch {}
@@ -2171,7 +2203,11 @@ export function createWorkbenchPanel(React) {
       const kind = source.kind
       if (!CREATE_FIELD_SPECS[kind]) return
       const values = {}
-      if (kind === 'branch-add') values.module = source.module || ''
+      if (kind === 'module-add') values.id = suggestNextModuleId(getKnownModules())
+      if (kind === 'branch-add') {
+        values.module = source.module || ''
+        values.id = suggestNextBranchId(values.module, getKnownBranches())
+      }
       if (kind === 'handoff-new') values.branch = source.branch || ''
       setCreateDialog({ kind, values, error: '' })
     }
@@ -2218,6 +2254,8 @@ export function createWorkbenchPanel(React) {
         if (!id) return { error: '模块 id 不能为空（任意唯一名称即可，如 literature、pilot-a）' }
         if (!isValidNodeId(id)) return { error: '模块 id 只能包含字母、数字、点、下划线、连字符，且以字母或数字开头（1–64 字）' }
         if (!name) return { error: '模块显示名不能为空' }
+        const duplicate = getKnownModules().some((module) => String(module.id).toLowerCase() === id.toLowerCase())
+        if (duplicate) return { error: `主支 id「${id}」已存在；建议使用 ${suggestNextModuleId(getKnownModules())}` }
         if (!isValidSlug(slug)) return { error: 'slug 只能包含字母、数字、点、下划线、连字符（≤40 字）' }
         const body = { action: 'module-add', id, name }
         if (slug) body.slug = slug
@@ -2233,6 +2271,8 @@ export function createWorkbenchPanel(React) {
         if (!id) return { error: '分支 id 不能为空（任意唯一名称即可，如 pilot-a）' }
         if (!isValidNodeId(id)) return { error: '分支 id 只能包含字母、数字、点、下划线、连字符，且以字母或数字开头（1–64 字）' }
         if (!name) return { error: '分支显示名不能为空' }
+        const duplicate = getKnownBranches().some((branch) => String(branch.id).toLowerCase() === id.toLowerCase())
+        if (duplicate) return { error: `分支 id「${id}」已存在；建议使用 ${suggestNextBranchId(module, getKnownBranches())}` }
         if (!isValidSlug(slug)) return { error: 'slug 只能包含字母、数字、点、下划线、连字符（≤40 字）' }
         const body = { action: 'branch-add', module, id, name }
         if (slug) body.slug = slug
@@ -2255,38 +2295,130 @@ export function createWorkbenchPanel(React) {
       return { error: '未知的创建类型' }
     }
 
+    const activateNewProject = (details) => {
+      const root = String(details && details.root || '').trim()
+      if (!root) return
+      const created = {
+        id: details.id,
+        title: details.title,
+        goal: details.goal || '',
+        root,
+        exists: true,
+        isDag: true,
+        branches: [],
+        accepted: [],
+        modules: [],
+        pending_decisions: [],
+        blockers: [],
+      }
+      const item = {
+        id: created.id,
+        title: created.title || created.id,
+        goal: created.goal,
+        root,
+        phase: 'analysis',
+        modulesCount: 0,
+        ribsCount: 0,
+        acceptedCount: 0,
+        attentionCount: 0,
+        completion: 0,
+        lastOpenedAt: new Date().toISOString(),
+      }
+      setProjectsTrash((previous) => {
+        const next = previous.filter((projectItem) => !sameProjectRoot(projectItem && projectItem.root, root))
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem('rdw_projects_trash', JSON.stringify(next))
+        } catch {}
+        return next
+      })
+      setProjectsRegistry((previous) => {
+        const next = [item, ...previous.filter((projectItem) => !sameProjectRoot(projectItem && projectItem.root, root))]
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem('rdw_projects_registry', JSON.stringify(next))
+        } catch {}
+        return next
+      })
+      setProjectInput(root)
+      setServer({ ok: true, project: created })
+      setContent(null)
+      setResults(null)
+      setFishbone(null)
+      setLeaderLog(null)
+      setContentDetail(null)
+      setSessionView(null)
+      setSelectedModule(null)
+      setSelectedRib(null)
+      setError('')
+      setView('content')
+    }
+
     const persistNewProject = async (root) => {
       try {
         const payload = await saveConfig(root)
-        if (!alive.current) return
+        if (!alive.current) return ''
         if (payload && payload.ok) {
           setConfig(payload.config && typeof payload.config === 'object' ? payload.config : { version: 1, projectRoot: root })
-          setProjectInput(root)
-          await refreshStateAndData(root)
-        } else {
-          setError(hostMessage(payload) || '新项目已创建，但保存配置失败')
+          return ''
         }
+        const message = hostMessage(payload) || '新项目已创建，但保存配置失败'
+        setError(message)
+        return message
       } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
+        const message = networkMessage(problem)
+        if (alive.current) setError(message)
+        return message
       }
     }
 
     const submitCreate = async () => {
       const current = createDialog
       if (!current) return
+      const kind = current.kind
       const built = buildCreatePayload(current)
       if (built.error) {
-        setCreateDialog(Object.assign({}, current, { error: built.error }))
+        const values = Object.assign({}, current.values || {})
+        let error = built.error
+        if (kind === 'module-add' && /已存在|重复/u.test(error)) {
+          values.id = suggestNextModuleId(getKnownModules())
+          error += `；已建议改用 ${values.id}`
+        } else if (kind === 'branch-add' && /已存在|重复/u.test(error)) {
+          values.id = suggestNextBranchId(values.module, getKnownBranches())
+          error += `；已建议改用 ${values.id}`
+        }
+        setCreateDialog(Object.assign({}, current, { values, error }))
         return
       }
-      const kind = current.kind
       const body = built.body
-      setCreateDialog(null)
+      setCreateDialog((previous) => previous ? Object.assign({}, previous, { error: '' }) : previous)
       const result = await execute(body, kind === 'init' ? { skipRefresh: true } : undefined)
-      if (!alive.current || !result || !result.ok) return
+      if (!alive.current) return
+      if (!result || !result.ok) {
+        setCreateDialog((previous) => {
+          if (!previous) return previous
+          const values = Object.assign({}, previous.values || {})
+          const message = (result && result.message) || (result && result.run && (hostMessage(result.run) || result.run.stdout)) || '创建未完成；表单已保留，请修正后重试'
+          const duplicate = /DAG-E007|已存在|重复/u.test(message)
+          if (duplicate && kind === 'module-add') values.id = suggestNextModuleId(getKnownModules())
+          if (duplicate && kind === 'branch-add') values.id = suggestNextBranchId(values.module, getKnownBranches())
+          const error = duplicate && values.id ? `${message}；已建议改用 ${values.id}` : message
+          return Object.assign({}, previous, { values, error })
+        })
+        return
+      }
+      setCreateDialog(null)
       if (kind === 'init') {
-        await persistNewProject(String(body.root))
-        if (alive.current) setView('content')
+        const root = String(body.root || '').trim()
+        activateNewProject(body)
+        const configError = await persistNewProject(root)
+        try {
+          await refreshStateAndData(root)
+        } catch (problem) {
+          if (alive.current) setError(networkMessage(problem))
+        }
+        if (alive.current) {
+          if (configError) setError(configError)
+          setView('content')
+        }
         return
       }
       if (kind === 'module-add' || kind === 'branch-add') {
@@ -2490,11 +2622,9 @@ export function createWorkbenchPanel(React) {
       }
       let cur = ''
       try {
-        cur =
-          (hostService && typeof hostService.currentSession === 'function' ? hostService.currentSession() : null) ||
-          (hostService && hostService.lastSession) ||
-          (hostService && hostService.nativeLocation && hostService.nativeLocation.sessionId) ||
-          ''
+        cur = hostService && typeof hostService.currentSession === 'function'
+          ? hostService.currentSession() || ''
+          : ''
       } catch {
         cur = ''
       }
@@ -2504,27 +2634,88 @@ export function createWorkbenchPanel(React) {
       }
       try {
         const saved = await postRibOp({ project: rootPath, op: 'session-bind', key: normalized, sessionId: cur })
-        if (saved && saved.ok) setToast(`${label}：已绑定当前对话（之后再点它会切回这轮对话）`)
-        else setToast(`${label}：绑定失败`)
+        if (saved && saved.ok === true && saved.key === normalized && saved.sessionId === cur) {
+          setToast(`${label}：已绑定当前对话（之后再点它会切回这轮对话）`)
+        } else {
+          setToast(`${label}：绑定失败`)
+        }
       } catch (problem) {
         setToast(`${label}：绑定失败（${networkMessage(problem)}）`)
       }
     }
 
-    const openSproutDialog = (moduleHint, fromRib) => {
-      const modules = Array.isArray(fishbone && fishbone.spine) ? fishbone.spine : []
+    const getKnownModules = () => {
+      const modules = [
+        ...(Array.isArray(project && project.modules) ? project.modules : []),
+        ...(Array.isArray(fishbone && fishbone.spine) ? fishbone.spine : []),
+        ...(Array.isArray(fishbone && fishbone.hiddenSpine) ? fishbone.hiddenSpine : []),
+      ]
+      const byId = new Map()
+      for (const module of modules) {
+        if (module && module.id) byId.set(String(module.id).toLowerCase(), module)
+      }
+      return [...byId.values()]
+    }
+
+    const getKnownBranches = () => {
+      const branches = [
+        ...(Array.isArray(project && project.branches) ? project.branches : []),
+        ...(Array.isArray(fishbone && fishbone.ribs) ? fishbone.ribs : []),
+        ...(Array.isArray(fishbone && fishbone.hiddenRibs) ? fishbone.hiddenRibs : []),
+      ]
+      const byId = new Map()
+      for (const branch of branches) {
+        if (branch && branch.id) byId.set(String(branch.id).toLowerCase(), branch)
+      }
+      return [...byId.values()]
+    }
+
+    const openAddModuleDialog = () => {
+      const knownModules = getKnownModules()
+      setModuleDialog({ mode: 'add', id: suggestNextModuleId(knownModules), name: '', error: '' })
+    }
+
+    const restoreHiddenModules = async () => {
+      const hidden = fishbone && Array.isArray(fishbone.hiddenSpine) ? fishbone.hiddenSpine : []
+      if (!rootPath || hidden.length === 0) return null
+      try {
+        const restored = await postRibOp({ project: rootPath, op: 'module-show' })
+        if (!restored || restored.ok !== true) {
+          setToast(`恢复主支失败：${hostMessage(restored) || '宿主操作未成功'}`)
+          return null
+        }
+        const refreshed = await loadFishbone(rootPath)
+        setToast(`已恢复 ${restored.count || hidden.length} 个主支到项目流程视图`)
+        return refreshed
+      } catch (problem) {
+        setToast(`恢复主支失败：${networkMessage(problem)}`)
+        return null
+      }
+    }
+
+    const openSproutDialog = async (moduleHint, fromRib) => {
+      let modules = Array.isArray(fishbone && fishbone.spine) ? fishbone.spine : []
+      if (modules.length === 0 && fishbone && Array.isArray(fishbone.hiddenSpine) && fishbone.hiddenSpine.length > 0) {
+        const restored = await restoreHiddenModules()
+        if (!restored || !Array.isArray(restored.spine) || restored.spine.length === 0) {
+          setToast('项目已有主支但当前被收起；恢复失败，请先在项目流程左侧重试“全部恢复”')
+          return
+        }
+        modules = restored.spine
+      }
       // v3.14：项目还没有任何主支时，分支无处可挂——CLI 会报「模块不存在」。
       // 与其让用户撞一个看不懂的错误，不如直接把下一步说清楚并给出入口。
       if (modules.length === 0) {
         setToast('这个项目还没有主支：请先在左侧新增一个主支（研究阶段），分支要挂在主支下面')
-        setModuleDialog({ mode: 'add', id: '', name: '', error: '' })
+        openAddModuleDialog()
         return
       }
       const actualModule = (selectedModule && selectedModule !== '__goal__') ? selectedModule : ''
       const preferred = (moduleHint && moduleHint !== '__goal__' ? moduleHint : '') || actualModule || (modules[0] && modules[0].id) || ''
+      const suggestedBranchId = suggestNextBranchId(preferred, getKnownBranches())
       setSproutDialog({
         module: preferred,
-        id: '',
+        id: suggestedBranchId,
         name: '',
         prompt: '',
         mode: 'standard',
@@ -2536,7 +2727,17 @@ export function createWorkbenchPanel(React) {
     }
 
     const changeSproutField = (name, value) => {
-      setSproutDialog((previous) => (previous ? Object.assign({}, previous, { [name]: value, error: '' }) : previous))
+      setSproutDialog((previous) => {
+        if (!previous) return previous
+        const next = Object.assign({}, previous, { [name]: value, error: '' })
+        if (name === 'module') {
+          const currentSuggestion = suggestNextBranchId(previous.module, getKnownBranches())
+          if (!previous.id || previous.id === currentSuggestion) {
+            next.id = suggestNextBranchId(value, getKnownBranches())
+          }
+        }
+        return next
+      })
     }
 
     const submitSprout = async () => {
@@ -2555,10 +2756,18 @@ export function createWorkbenchPanel(React) {
         return
       }
       if (!branchId) {
-        setSproutDialog(Object.assign({}, current, { error: '请填写分支 id（如 spline-opt）' }))
+        setSproutDialog(Object.assign({}, current, { error: '请填写分支 id（如 B10-01）' }))
         return
       }
-      setSproutDialog(null)
+      const knownBranches = getKnownBranches()
+      if (knownBranches.some((branch) => String(branch.id || '').toLowerCase() === branchId.toLowerCase())) {
+        const suggested = suggestNextBranchId(moduleId, knownBranches)
+        const message = `分支 id「${branchId}」已在项目中使用；已建议改为 ${suggested}，请确认后重试`
+        setSproutDialog(Object.assign({}, current, { id: suggested, error: message }))
+        setToast(message)
+        return
+      }
+      setSproutDialog((previous) => previous ? Object.assign({}, previous, { error: '' }) : previous)
       setBusy('sprout')
       setError('')
       try {
@@ -2574,7 +2783,14 @@ export function createWorkbenchPanel(React) {
           from: current.from ? String(current.from) : undefined,
         })
         if (!payload || payload.ok === false || !payload.run) {
-          setError(hostMessage(payload) || '创建分支失败')
+          const message = hostMessage(payload) || '宿主未返回分支创建运行记录'
+          const duplicate = /DAG-E007|已存在|重复/u.test(message)
+          const suggested = duplicate ? suggestNextBranchId(moduleId, [...getKnownBranches(), { id: branchId }]) : branchId
+          setSproutDialog(Object.assign({}, current, {
+            id: suggested,
+            error: duplicate ? `${message}；已建议改用 ${suggested}` : message,
+          }))
+          setToast(`创建分支失败：${message}`)
           return
         }
         setRun(payload.run)
@@ -2583,6 +2799,7 @@ export function createWorkbenchPanel(React) {
         })
         if (finished && finished.status === 'succeeded') {
           const fromRib = current.from ? `（从分支 ${current.from} 分出）` : '（从主支分出）'
+          setSproutDialog(null)
           setToast(`已长出分支 ${branchId}${fromRib}，智能体可开工`)
           setSelectedRib(branchId)
           setSelectedModule(moduleId)
@@ -2597,10 +2814,31 @@ export function createWorkbenchPanel(React) {
               .catch(() => {})
           }
         } else {
-          setError(hostMessage(finished) || '创建分支未成功')
+          const latest = await loadFishbone(rootPath)
+          const latestBranches = [
+            ...getKnownBranches(),
+            ...((latest && Array.isArray(latest.ribs)) ? latest.ribs : []),
+          ]
+          const message = finished && finished.status === 'running'
+            ? '分支创建仍在运行，暂未确认结果；请先检查运行记录，不要重复提交相同 ID'
+            : hostMessage(finished) || String(finished && finished.stdout || '').trim() || '创建分支未成功；项目状态已刷新'
+          const branchAlreadyRegistered = latestBranches.some((branch) => String(branch && branch.id || '').toLowerCase() === branchId.toLowerCase())
+          const duplicate = /DAG-E007|已存在|重复/u.test(message)
+          const suggested = duplicate && !branchAlreadyRegistered
+            ? suggestNextBranchId(moduleId, [...latestBranches, { id: branchId }])
+            : branchId
+          const error = branchAlreadyRegistered
+            ? `分支 ${branchId} 已写入项目，但后续步骤未完整成功；已刷新列表，请先检查该分支与交接文件，不要重复创建。原始错误：${message}`
+            : duplicate ? `${message}；已建议改用 ${suggested}` : message
+          setSproutDialog(Object.assign({}, current, { id: suggested, error }))
+          setToast(`创建分支未完整成功：${error}`)
         }
       } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
+        if (alive.current) {
+          const message = networkMessage(problem)
+          setSproutDialog(Object.assign({}, current, { error: message }))
+          setToast(`创建分支失败：${message}`)
+        }
       } finally {
         if (alive.current) setBusy('')
       }
@@ -2917,87 +3155,351 @@ export function createWorkbenchPanel(React) {
       }
     }
 
-    /** 新增主支：走 module-add（要建目录），成功后刷新并选中它。 */
+    /** 新增主支：预检全量项目 ID，走 module-add 落盘；失败不关闭表单。 */
     const addModule = async (idInput, nameInput) => {
       const id = String(idInput || '').trim()
       const name = String(nameInput || '').trim() || id
+      const knownModules = getKnownModules()
       if (!id) {
-        setToast('请填写主支 id（如 M01）')
+        setToast('请填写主支 id（如 M10）')
+        return null
+      }
+      if (knownModules.some((module) => String(module.id || '').toLowerCase() === id.toLowerCase())) {
+        const suggested = suggestNextModuleId(knownModules)
+        const message = `主支 id「${id}」已存在；已改为建议编号 ${suggested}，请确认名称后重试`
+        setModuleDialog((previous) => previous ? Object.assign({}, previous, { id: suggested, error: message }) : previous)
+        setToast(message)
         return null
       }
       try {
         const result = await execute({ action: 'module-add', id, name })
         if (!result || result.ok === false || (result.run && result.run.status === 'failed')) {
-          const errMsg = (result && result.run && result.run.stderr) || (result && result.message) || '执行失败'
+          const runMessage = result && result.run ? hostMessage(result.run) || String(result.run.stdout || '').trim() : ''
+          const errMsg = (result && result.message) || runMessage || '执行失败；主支数据已重新读取，请检查后重试'
+          const duplicate = /DAG-E007|已存在|重复/u.test(errMsg)
+          const suggested = duplicate ? suggestNextModuleId([...getKnownModules(), { id }]) : id
+          setModuleDialog((previous) => previous ? Object.assign({}, previous, {
+            id: suggested,
+            error: duplicate ? `${errMsg}；已建议改用 ${suggested}` : errMsg,
+          }) : previous)
           setToast(`新增主支失败：${errMsg}`)
           return null
         }
         await loadFishbone(rootPath)
         setSelectedModule(id)
-        setToast(`已新增主支 ${name || id}`)
+        setModuleDialog(null)
+        setToast(`已新增主支 ${name}`)
         return result
       } catch (problem) {
-        setToast(`新增主支失败：${networkMessage(problem)}`)
+        const message = networkMessage(problem)
+        setModuleDialog((previous) => previous ? Object.assign({}, previous, { error: message }) : previous)
+        setToast(`新增主支失败：${message}`)
         return null
       }
     }
 
-    /**
-     * 根据研究目标一键生成标准主支流水线与初始探索分支：
-     * 1. M10 方案与协议设计 (B10-01 协议制定与因果图)
-     * 2. M20 文献检索与证据 (B20-01 检索式构建与筛选)
-     * 3. M30 队列定义与清洗 (B30-01 入排标准与变量审计)
-     * 4. M40 统计建模与分析 (B40-01 主模型分析与诊断)
-     * 5. M50 论文撰写与汇编 (B50-01 稿件大纲与成果汇编)
-     * 创建后研究者享有所有的修改权限（自由增删、上下重排、重命名、成果回连）。
-     */
-    const scaffoldRecommendedModules = React.useCallback(async () => {
-      if (!rootPath) {
+    /** AI 规划与创建由宿主 run 完成；客户端只保存草稿、跟踪落盘进度和刷新。 */
+    /* ------------------------------------------------------------------
+     * v3.11 讨论式 AI 主线
+     *
+     * 旧版「AI 创建」直接调用 /mainline-auto 生成并写入，用户没有反悔机会。
+     * 现在改为三段：
+     *   ① /mainline-plan 只返回「研究类型判断 + 主支草案」，不写项目；
+     *   ② 用户在弹窗里继续提意见，每次带上一版方案重新生成；
+     *   ③ 只有点「确认创建」才调用 /mainline-create 真正落盘。
+     * 取消或一直讨论都不会产生任何主支/分支（宿主端也不写）。
+     * ------------------------------------------------------------------ */
+    const mainlinePlanBusy = Boolean(mainlinePlan && (mainlinePlan.phase === 'planning' || mainlinePlan.phase === 'creating'))
+
+    /** 规划前落盘最新目标草稿；失败必须阻止用旧目标出方案。 */
+    const saveLatestGoalDraft = async (target) => {
+      const savedDraft = goalDraftRef.current
+      if (!goalMeta.loaded || !savedDraft.dirty || !sameProjectRoot(savedDraft.project, target)) return { ok: true }
+      const saved = await postGoalCard({
+        project: target,
+        card: savedDraft.draft.card,
+        layers: savedDraft.draft.layers,
+        syncGoal: true,
+      })
+      if (!saved || saved.ok !== true) return { ok: false, message: hostMessage(saved) || '保存最新研究目标失败' }
+      if (goalDraftRef.current.draft === savedDraft.draft) goalDraftRef.current.dirty = false
+      if (alive.current) {
+        setGoalMeta({
+          goal: typeof saved.goal === 'string' ? saved.goal : goalMeta.goal,
+          missing: Array.isArray(saved.missing) ? saved.missing : [],
+          falsifiable: Boolean(saved.falsifiable),
+          loaded: true,
+        })
+      }
+      return { ok: true }
+    }
+
+    /** 请求一版方案（可带用户意见与上一版），只读，不写项目。 */
+    const runMainlinePlan = async ({ target, feedback, previous }) => {
+      if (mainlineRequestRef.current) return
+      if (!alive.current || !sameProjectRoot(currentRootRef.current, target)) return
+      const request = { project: target, kind: 'plan' }
+      mainlineRequestRef.current = request
+      const isCurrent = () => alive.current && sameProjectRoot(currentRootRef.current, target)
+      setMainlinePlan((previousPlan) => Object.assign({}, previousPlan || {}, {
+        phase: 'planning', feedback: '', error: '', partial: null,
+      }))
+      setMainlineBusy(true)
+      setBusy('mainline-plan')
+      setError('')
+      try {
+        const saved = await saveLatestGoalDraft(target)
+        if (!isCurrent()) return
+        if (!saved.ok) throw new Error(saved.message)
+        const started = await postMainlinePlan({
+          project: target,
+          feedback: feedback || undefined,
+          previous: previous || undefined,
+        })
+        if (!started || started.ok !== true || !started.run || !started.run.id) {
+          throw new Error(hostMessage(started) || 'AI 规划未返回有效运行记录')
+        }
+        const finished = await settleRun(started.run.id)
+        if (!isCurrent()) return
+        const json = finished && finished.json && typeof finished.json === 'object' ? finished.json : {}
+        if (!finished || finished.status !== 'succeeded' || json.ok !== true ||
+            !json.profile || !Array.isArray(json.modules) || json.modules.length < 3) {
+          throw new Error(hostMessage(json) || hostMessage(finished) || 'AI 未返回可用的主线方案')
+        }
+        setMainlinePlan((previousPlan) => {
+          const base = previousPlan || { messages: [] }
+          const text = feedback
+            ? `已按你的意见更新到第 ${json.revision || 1} 版，共 ${json.modules.length} 个主支。`
+            : `已判断为「${json.profile.type}」，起草第 ${json.revision || 1} 版方案，共 ${json.modules.length} 个主支。`
+          return Object.assign({}, base, {
+            phase: 'ready', profile: json.profile, modules: json.modules,
+            revision: json.revision || 1, feedback: '', error: '', partial: null,
+            messages: [...((base && base.messages) || []), { role: 'assistant', text }].slice(-14),
+          })
+        })
+      } catch (problem) {
+        if (!isCurrent()) return
+        const message = networkMessage(problem)
+        setMainlinePlan((previousPlan) => Object.assign({}, previousPlan || { messages: [], modules: [] }, {
+          phase: previousPlan && Array.isArray(previousPlan.modules) && previousPlan.modules.length ? 'ready' : 'failed',
+          error: message,
+          messages: [...((previousPlan && previousPlan.messages) || []), { role: 'assistant', text: `这次没有生成可用方案：${message}` }].slice(-14),
+        }))
+        setToast(`AI 规划未完成：${message}`)
+      } finally {
+        if (mainlineRequestRef.current === request) mainlineRequestRef.current = null
+        if (alive.current) {
+          setMainlineBusy(false)
+          setBusy((previousBusy) => previousBusy === 'mainline-plan' ? '' : previousBusy)
+        }
+      }
+    }
+
+    /** 打开讨论弹窗并生成第一版方案。 */
+    const openMainlinePlan = () => {
+      if (mainlineRequestRef.current || mainlinePlanBusy || busy || goalBusy) return
+      const target = rootPath
+      if (!target) {
         setToast('请先打开或创建一个课题项目')
         return
       }
-      const existingSpine = fishbone && Array.isArray(fishbone.spine) ? fishbone.spine : []
-      if (existingSpine.length > 0) {
-        const confirmMsg =
-          `当前项目已有 ${existingSpine.length} 个主支阶段。\n\n是否继续追加创建推荐的标准科研流水线？（现有主支与分支均会保留，不会被覆盖）`
-        if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmMsg)) {
-          return
-        }
+      if (!sameProjectRoot(currentRootRef.current, target)) {
+        setToast('正在切换项目，请稍后开始讨论研究主线')
+        return
       }
-      setBusy('scaffold')
-      setToast('正在根据研究目标生成并建构总体主支与分支...')
+      setMainlinePlan({
+        phase: 'planning', profile: null, modules: [], revision: 0,
+        messages: [{ role: 'assistant', text: '正在根据研究目标判断研究类型并起草主线方案…' }],
+        feedback: '', error: '', partial: null,
+      })
+      void runMainlinePlan({ target, feedback: '', previous: null })
+    }
+
+    /** 把当前意见发给 AI，带上一版方案做增量修改。 */
+    const sendMainlineFeedback = () => {
+      if (mainlineRequestRef.current || mainlinePlanBusy) return
+      const text = String(mainlinePlan && mainlinePlan.feedback ? mainlinePlan.feedback : '').trim()
+      if (!text) {
+        setToast('请先写下你的修改意见，例如希望增加或拆分的阶段')
+        return
+      }
+      const target = rootPath
+      if (!target || !sameProjectRoot(currentRootRef.current, target)) {
+        setToast('项目已切换，请重新打开方案讨论')
+        return
+      }
+      const previous = mainlinePlan && Array.isArray(mainlinePlan.modules) && mainlinePlan.modules.length
+        ? { profile: mainlinePlan.profile, modules: mainlinePlan.modules, revision: mainlinePlan.revision || 1 }
+        : null
+      setMainlinePlan((previousPlan) => Object.assign({}, previousPlan || {}, {
+        phase: 'planning',
+        feedback: '',
+        messages: [...((previousPlan && previousPlan.messages) || []), { role: 'user', text }].slice(-14),
+      }))
+      void runMainlinePlan({ target, feedback: text, previous })
+    }
+
+    /** 重新生成一版（不带意见，从头分析）。 */
+    const replanMainline = () => {
+      if (mainlineRequestRef.current || mainlinePlanBusy) return
+      const target = rootPath
+      if (!target || !sameProjectRoot(currentRootRef.current, target)) {
+        setToast('项目已切换，请重新打开方案讨论')
+        return
+      }
+      setMainlinePlan((previousPlan) => Object.assign({}, previousPlan || {}, {
+        phase: 'planning', feedback: '', error: '', partial: null, modules: [], profile: null, revision: 0,
+        messages: [...((previousPlan && previousPlan.messages) || []), { role: 'user', text: '请换一版方案。' }].slice(-14),
+      }))
+      void runMainlinePlan({ target, feedback: '', previous: null })
+    }
+
+    /** 用户确认满意后，按这一版方案真正创建。 */
+    const confirmMainlineCreate = async () => {
+      const draft = mainlinePlan
+      if (!draft || draft.phase !== 'ready' || !Array.isArray(draft.modules) || draft.modules.length < 3) return
+      if (mainlineRequestRef.current) return
+      const target = rootPath
+      if (!target || !sameProjectRoot(currentRootRef.current, target)) {
+        setToast('项目已切换，请重新打开方案讨论')
+        return
+      }
+      const request = { project: target, kind: 'create' }
+      mainlineRequestRef.current = request
+      const isCurrent = () => alive.current && sameProjectRoot(currentRootRef.current, target)
+      let succeeded = false
+      let failure = ''
+      let createdModules = []
+      let createdBranches = []
+      setMainlinePlan((previousPlan) => Object.assign({}, previousPlan, { phase: 'creating', error: '', partial: null }))
+      setMainlineBusy(true)
+      setBusy('mainline-create')
+      setError('')
+      setMainlineRun({ project: target, run: { status: 'running', json: { phase: 'creating', message: '正在按已确认方案创建主支' } } })
       try {
-        const pipeline = [
-          { modId: 'M10', modName: '方案与协议设计', ribId: 'B10-01', ribName: '协议制定与因果图', prompt: '明确核心研究假设、PICO、时间零点与目标试验模拟协议' },
-          { modId: 'M20', modName: '文献检索与证据', ribId: 'B20-01', ribName: '检索式构建与筛选', prompt: '检索相关临床指南、前人系统评价与基准文献证据' },
-          { modId: 'M30', modName: '队列定义与清洗', ribId: 'B30-01', ribName: '入排标准与变量审计', prompt: '提取分析人群、核对暴露与结局变量、审计缺失数据' },
-          { modId: 'M40', modName: '统计建模与分析', ribId: 'B40-01', ribName: '主模型分析与诊断', prompt: '构建倾向评分加权或回归模型、评估协变量平衡度' },
-          { modId: 'M50', modName: '论文撰写与汇编', ribId: 'B50-01', ribName: '稿件大纲与成果汇编', prompt: '整合各主支成稿与核心图表、起草论文核心章节' },
-        ]
-        for (const item of pipeline) {
-          const hasMod = existingSpine.some((m) => m && m.id === item.modId)
-          if (!hasMod) {
-            await execute({ action: 'module-add', id: item.modId, name: item.modName }, { skipRefresh: true })
-          }
-          await postAction({
-            action: 'sprout',
-            project: rootPath,
-            module: item.modId,
-            id: item.ribId,
-            name: item.ribName,
-            prompt: item.prompt,
-            mode: 'standard',
-          })
+        const started = await postMainlineCreate({
+          project: target,
+          confirmed: true,
+          plan: { profile: draft.profile, modules: draft.modules },
+        })
+        if (!started || started.ok !== true || !started.run || !started.run.id) {
+          throw new Error(hostMessage(started) || '创建未返回有效运行记录')
         }
-        await refreshStateAndData(rootPath)
-        await loadFishbone(rootPath)
-        setToast('已成功生成 5 个总体主支与初始分支！您享有所有修改权限，各节点已就绪独立会话。')
-      } catch (err) {
-        setToast(`生成主支失败：${networkMessage(err)}`)
-      } finally {
-        if (alive.current) setBusy('')
+        setMainlineRun({ project: target, run: started.run })
+        const finished = await settleRun(started.run.id, (next) => {
+          if (next && isCurrent()) setMainlineRun({ project: target, run: next })
+        })
+        const json = finished && finished.json && typeof finished.json === 'object' ? finished.json : {}
+        createdModules = Array.isArray(json.createdModules) ? json.createdModules : []
+        createdBranches = Array.isArray(json.createdBranches) ? json.createdBranches : []
+        succeeded = Boolean(finished && finished.status === 'succeeded' && json.ok === true)
+        if (!succeeded) failure = hostMessage(json) || hostMessage(finished) || '创建未完成，请检查运行记录'
+      } catch (problem) {
+        failure = networkMessage(problem)
       }
-    }, [rootPath, fishbone, execute, postAction, refreshStateAndData, loadFishbone])
+      let refreshedFishbone = null
+      try {
+        const [statePayload, fishbonePayload, contentPayload] = await Promise.all([
+          fetchState(target), fetchFishbone(target), fetchContent(target),
+        ])
+        if (isCurrent()) {
+          if (statePayload && statePayload.ok) applyState(statePayload)
+          if (fishbonePayload && fishbonePayload.ok) {
+            refreshedFishbone = fishbonePayload
+            setFishbone(fishbonePayload)
+            setFishboneError('')
+          }
+          if (contentPayload && contentPayload.ok) {
+            setContent(contentPayload)
+            setContentError('')
+          }
+        }
+      } catch {
+        if (!succeeded) failure = `${failure || '创建结果待确认'}；数据刷新失败，请手动刷新`
+      }
+      if (isCurrent()) {
+        if (succeeded) {
+          const firstCreated = createdModules.find((item) => item && refreshedFishbone && (refreshedFishbone.spine || []).some((module) => module.id === item.id))
+          if (firstCreated) {
+            const branch = (refreshedFishbone.ribs || []).find((item) => item && item.module === firstCreated.id)
+            setSelectedModule(firstCreated.id)
+            setSelectedRib(branch ? branch.id : null)
+            setSessionView(null)
+            setRibWorkData(null)
+          }
+          setMainlinePlan(null)
+          setToast(`已按确认方案创建 ${createdModules.length} 个主支、${createdBranches.length} 个初始分支`)
+        } else {
+          const partial = createdModules.length || createdBranches.length
+            ? { modules: createdModules.length, branches: createdBranches.length }
+            : null
+          setMainlinePlan((previousPlan) => Object.assign({}, previousPlan, {
+            phase: previousPlan && Array.isArray(previousPlan.modules) && previousPlan.modules.length ? 'ready' : 'failed',
+            error: `${failure || '创建未完成'}${partial ? '；已写入的部分会保留，未创建部分可重新讨论方案后再试' : ''}`,
+            partial,
+          }))
+          setError(failure || 'AI 主线创建未完成')
+          setToast(`AI 主线创建未完成：${failure || '请检查运行记录'}`)
+        }
+        setMainlineBusy(false)
+        setBusy((previousBusy) => previousBusy === 'mainline-create' ? '' : previousBusy)
+      }
+      if (mainlineRequestRef.current === request) mainlineRequestRef.current = null
+    }
+
+    /**
+     * AI 创建主线：优先使用研究目标专属的原生 DSH 会话。
+     *
+     * 原生会话由宿主负责消息、工具权限和历史恢复；工作台只负责选中目标节点
+     * 并注入带确认闸门的讨论脚手架。没有原生会话能力时，继续使用旧方案弹窗。
+     */
+    const startMainlineNativeDiscussion = async () => {
+      if (mainlineRequestRef.current || busy || goalBusy) return
+      const target = rootPath
+      if (!target) {
+        setToast('请先打开或创建一个课题项目')
+        return
+      }
+      if (!conversationNode || !hostService || !canStartChat) {
+        openMainlinePlan()
+        return
+      }
+      setSelectedModule('__goal__')
+      setSelectedRib(null)
+      setRibWorkData(null)
+      setSessionView(null)
+      setMiddleTab('chat')
+      const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
+      const prompt = buildMainlineDiscussionPrompt({
+        title: fishboneHead.title || (server && server.project && server.project.title) || '',
+        goal: goalMeta.goal || (goalDraft.card && goalDraft.card.question) || '',
+        draft: (goalDraft.card && goalDraft.card.title) || '',
+        projectRoot: target,
+        existingModules: getKnownModules().map((module) => ({
+          id: module.id,
+          name: module.name || module.id,
+          hidden: Array.isArray(fishbone && fishbone.hiddenSpine) && fishbone.hiddenSpine.some((item) => item.id === module.id),
+        })),
+        existingBranches: getKnownBranches().map((branch) => ({ id: branch.id, module: branch.module })),
+      })
+      const opened = await openSessionForNode('goal', {
+        label: 'AI 主线创建',
+        contextText: prompt,
+        alwaysInject: true,
+      })
+      if (opened) {
+        setToast('已打开研究目标原生会话：请在会话中讨论主线，明确确认后 AI 才会创建主支与分支')
+        return
+      }
+      // 宿主切换失败时不阻塞旧工作流，仍可通过只读方案弹窗确认后创建。
+      if (alive.current) openMainlinePlan()
+    }
+
+    /** 旧入口保留同名：现在优先打开研究目标原生会话，旧宿主回退到讨论弹窗。 */
+    const scaffoldRecommendedModules = async () => {
+      if (mainlineRequestRef.current || busy || goalBusy) return
+      await startMainlineNativeDiscussion()
+    }
     const moveModule = async (moduleId, offset) => {
       if (!moduleId) return null
       return moduleOp('module-move', { moduleId, offset })
@@ -3211,7 +3713,7 @@ export function createWorkbenchPanel(React) {
               origin: {
                 kind: 'message',
                 anchor: {
-                  messageExcerpt: msgExcerpt.slice(0, 300),
+                  messageExcerpt: msgExcerpt,
                   createdAt: new Date().toISOString(),
                 },
               },
@@ -3316,7 +3818,7 @@ export function createWorkbenchPanel(React) {
           mi('📋', `查看该阶段全部分支 (${(mod.ribs || []).length})`, '', () => openModuleWorkspace(mod.id)),
           sep(),
           // —— 主支自身的增删改移（v3.9）——
-          mi('✦', '新增主支…', '', () => setModuleDialog({ mode: 'add', id: '', name: '', error: '' })),
+          mi('✦', '新增主支…', '', () => openAddModuleDialog()),
           mi('✏️', '重命名主支…', 'F2', () => setModuleDialog({ mode: 'rename', moduleId: mod.id, id: mod.id, name: mod.name || mod.id, error: '' })),
           sep(),
           mi('↑', '上移主支', '⌥↑', () => moveModule(mod.id, -1), canUp ? {} : { disabled: true, reason: '已经是第一个主支' }),
@@ -3338,14 +3840,19 @@ export function createWorkbenchPanel(React) {
       }
       if (target.kind === 'artifact') {
         const file = target.file
+        // 必须是项目内相对路径；只有标题（裸文件名）时无法读取，宁可禁用也不要发错请求。
+        const artifactPath = String(file.path || '').trim()
+        const canOpen = Boolean(artifactPath)
+        const unavailable = canOpen ? {} : { disabled: true, reason: '该产物条目还没有落盘文件' }
         return [
-          mi('👁', '预览', 'Space', () => openFileModal(file.title)),
-          mi('📂', '在系统文件管理器中显示', '', () => openExternal(file.title)),
+          mi('👁', '预览', 'Space', () => { if (canOpen) openFileModal(artifactPath) }, unavailable),
+          mi('📂', '在系统文件管理器中显示', '', () => { if (canOpen) openExternal(artifactPath) }, unavailable),
           sep(),
           mi('📋', '复制路径', '', () => {
-            if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(file.title)
+            if (!canOpen || typeof navigator === 'undefined' || !navigator.clipboard) return
+            navigator.clipboard.writeText(artifactPath)
             setToast('已复制路径')
-          }),
+          }, unavailable),
         ]
       }
       if (target.kind === 'marker') {
@@ -3414,7 +3921,7 @@ export function createWorkbenchPanel(React) {
         return
       }
       const rawText = String(anchor.excerpt || '').trim()
-      let defaultName = rawText.replace(/^[#\s*`>-]+/, '').split(/[\n。！？!?]/)[0].trim().slice(0, 24)
+      let defaultName = rawText.replace(/^[#\s*`>-]+/, '').split(/[\n。！？!?]/)[0].trim()
       if (!defaultName) defaultName = '消息分叉探索'
       const mod = spineList.find((m) => m.id === moduleId)
       const moduleName = mod ? (mod.name || mod.id) : moduleId
@@ -3433,22 +3940,72 @@ export function createWorkbenchPanel(React) {
 
     /* ------------------------------------------------- 对话（宿主原生会话） */
 
-    /** 是否已有绑定到本工作台的会话（宿主 state.sessionBindings）。 */
-    const sessionBound = (() => {
-      if (!hostService) return false
+    /**
+     * 宿主主视图当前保留的会话。
+     *
+     * 必须订阅 sessions.list：宿主切换会话时 retainedBy.mainView 异步落定，
+     * 只按一次渲染取值会永久停在「未连接」。
+     */
+    const readHostSession = React.useCallback(() => {
       try {
-        const current = typeof hostService.currentSession === 'function' ? hostService.currentSession() : null
-        if (current === null || current === undefined) return false
-        if (typeof hostService.ownsSession === 'function') return hostService.ownsSession(current)
-        return false
-      } catch (problem) {
+        return (typeof hostService?.currentSession === 'function' ? hostService.currentSession() : '') || ''
+      } catch {
+        return ''
+      }
+    }, [hostService])
+    const subscribeHostSession = React.useCallback((onChange) => {
+      const disposers = []
+      try {
+        const list = hostService?.ctx?.sessions?.list
+        if (list && typeof list.subscribe === 'function') disposers.push(list.subscribe(onChange))
+      } catch {
+        /* 旧宿主没有会话列表 */
+      }
+      try {
+        if (typeof hostService?.subscribe === 'function') disposers.push(hostService.subscribe(onChange))
+      } catch {
+        /* ignore */
+      }
+      return () => {
+        for (const off of disposers) {
+          try {
+            if (typeof off === 'function') off()
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }, [hostService])
+    // 订阅只负责触发重绘；当前会话每次渲染现取，避免快照滞后。
+    React.useEffect(() => subscribeHostSession(refreshHostSession), [subscribeHostSession])
+    const hostSessionId = readHostSession()
+
+    /**
+     * 是否已有绑定到本工作台的会话。
+     *
+     * 与宿主 Frame 的判定保持同一判据：`state.sessionBindings[current] === entry.id`。
+     * 不要改用 ownsSession()：仓库身份迁移后它可能解析失败，使宿主已打开的会话
+     * 被工作台误判为「未连接」（正是用户看到的绿色提示与未连接并存）。
+     */
+    const sessionBound = (() => {
+      if (!hostService || !hostSessionId) return false
+      const myId = getWorkbenchId()
+      try {
+        const bindings = hostService.state && hostService.state.sessionBindings
+        if (bindings && typeof bindings === 'object' && myId) return bindings[hostSessionId] === myId
+      } catch {
+        /* 落到 ownsSession 兼容旧宿主 */
+      }
+      try {
+        return typeof hostService.ownsSession === 'function' ? hostService.ownsSession(hostSessionId) === true : false
+      } catch {
         return false
       }
     })()
 
     /** 宿主是否提供「新建/连接会话」能力（不同版本方法名略有差异，逐个探测）。 */
     const canStartChat = Boolean(
-      hostService &&
+      hostService && rootPath &&
         (typeof hostService.ensureSession === 'function' ||
          typeof hostService.newWorkspaceSession === 'function' ||
          typeof hostService.newSession === 'function'),
@@ -3460,71 +4017,70 @@ export function createWorkbenchPanel(React) {
      * 会话本身交给宿主原生实现（不在这里另造聊天界面）。
      * v3.6 优化：优先使用 ensureSession 自动关联当前项目目录的工作区与原生会话。
      */
-    const startChat = () => {
-      if (!hostService) {
-        setToast('当前宿主未提供会话能力，业务页仍可正常使用')
+    const startChat = (target = {}) => {
+      if (!hostService || !rootPath) {
+        setToast('请先打开项目，并确认宿主支持原生会话')
         return
       }
-      try {
-        // 一个项目 = 一个文件夹：这里**不向宿主索要目录**（那会弹 Select Workspace Directory）。
-        // 也不打开右侧侧栏（v3.24 已移除）；只把当前会话切到中栏可见。
-        const cur =
-          (typeof hostService.currentSession === 'function' ? hostService.currentSession() : null) ||
-          hostService.lastSession ||
-          (hostService.nativeLocation && hostService.nativeLocation.sessionId) ||
-          ''
-        if (cur && typeof hostService.showSession === 'function') {
-          hostService.showSession(cur)
-          return
-        }
-        if (cur && typeof hostService.openSession === 'function') {
-          hostService.openSession(cur)
-          return
-        }
-        setToast('已打开右侧对话区；如需新对话，请用宿主的「新建对话」按钮（不会再让你选工作区目录）')
-      } catch (problem) {
-        setToast(`开始对话失败：${networkMessage(problem)}`)
+      // 复用节点自己的会话恢复路径；不把任意当前会话当作本任务的会话。
+      setMiddleTab('chat')
+      const ribs = Array.isArray(fishbone && fishbone.ribs) ? fishbone.ribs : []
+      const spine = Array.isArray(fishbone && fishbone.spine) ? fishbone.spine : []
+      // 空项目的 B01/M10 仅作展示；显式打开时连接项目目标，不能绑定占位节点。
+      if (selectedModule === '__goal__' || (ribs.length === 0 && spine.length === 0)) {
+        setSelectedModule('__goal__')
+        setSelectedRib(null)
+        return openSessionForNode('goal', {
+          label: '研究目标',
+          contextText: buildGoalDiscussionPrompt({
+            title: fishbone?.head?.title || server?.project?.title || '',
+            goal: goalMeta.goal || goalDraft.card?.question || '',
+            draft: goalDraft.card?.title || '',
+          }),
+        })
       }
+      const moduleId = target.module || selectedModule || ''
+      const branchId = target.branch || selectedRib || ''
+      const rib = ribs.find((item) => item && item.id === branchId && item.module === moduleId)
+      if (rib) return selectRib(rib)
+      if (spine.some((item) => item && item.id === moduleId)) return openModuleWorkspace(moduleId)
+      setToast('请先选择一个主支、分支或研究目标，再打开原生对话')
     }
 
-    /** 自动把当前打开的会话绑定到本工作台并真正开启展示（触发 uiWorkspace.openSession）。 */
+    /** 将用户当前会话绑定到本工作台；拒绝覆盖其他工作台的归属。 */
     const attachCurrentSession = React.useCallback(async () => {
-      if (!hostService) return
+      if (!hostService || typeof hostService.currentSession !== 'function') return false
       try {
-        const myId = (injected.entry && injected.entry.id) || 'zhuanz/research-dag-workbench'
-        const cur =
-          (typeof hostService.currentSession === 'function' ? hostService.currentSession() : null) ||
-          hostService.lastSession ||
-          hostService.nativeLocation?.sessionId ||
-          hostService.state?.recentSessions?.[myId] ||
-          'session-d57c7053-0ca9-4e2d-a4bb-fe93b220ffe7'
-
-        if (!cur) {
-          startChat()
-          return
-        }
+        const myId = getWorkbenchId()
+        const cur = hostService.currentSession()
+        if (!cur) return false
+        let attached = false
         if (typeof hostService.commit === 'function') {
           await hostService.commit((state) => {
-            if (state) {
-              state.sessionBindings[cur] = myId
-              state.recentSessions[myId] = cur
-            }
+            if (!state) return
+            const owner = state.sessionBindings?.[cur]
+            if (owner && owner !== myId) throw new Error('该会话属于另一个工作台，不能在此处绑定')
+            state.sessionBindings = state.sessionBindings || {}
+            state.recentSessions = state.recentSessions || {}
+            state.sessionBindings[cur] = myId
+            state.recentSessions[myId] = cur
+            attached = true
           })
+        } else if (typeof hostService.ownsSession === 'function') {
+          attached = hostService.ownsSession(cur)
         }
-        // 核心：调用 showSession / openSession，真正激活并载入该会话的对话历史到 DOM！
-        if (typeof hostService.showSession === 'function') {
-          hostService.showSession(cur)
-        } else if (typeof hostService.openSession === 'function') {
-          hostService.openSession(cur)
-        } else if (typeof hostService.ensureSession === 'function') {
-          await hostService.ensureSession({ sessionId: cur })
-        }
-      } catch (err) {
-        /* ignore */
+        if (!attached) return false
+        if (typeof hostService.showSession === 'function') await hostService.showSession(cur)
+        else if (typeof hostService.openSession === 'function') await hostService.openSession(cur)
+        else if (typeof hostService.ensureSession === 'function') await hostService.ensureSession({ sessionId: cur })
+        return true
+      } catch (problem) {
+        setToast(`无法打开当前会话：${networkMessage(problem)}`)
+        return false
       }
-    }, [hostService, injected.entry, rootPath])
+    }, [hostService, injected.entry])
 
-    const hasAttemptedAttach = React.useRef(false)
+    const hasReportedHostDiagnostics = React.useRef(false)
     /** 正在进行会话切换的 key（避免连点重复建会话）。 */
     const switchingSessionFor = React.useRef('')
 
@@ -3576,34 +4132,67 @@ export function createWorkbenchPanel(React) {
             }
           }
 
-          const myId = (injected.entry && injected.entry.id) || 'zhuanz/research-dag-workbench'
-          const reveal = (sessionId) => {
+          const myId = getWorkbenchId()
+          const reveal = async (sessionId) => {
             if (!sessionId) return
-            try {
-              if (typeof hostService.commit === 'function') {
-                hostService.commit((state) => {
-                  if (!state) return
-                  state.sessionBindings[sessionId] = myId
-                  state.recentSessions[myId] = sessionId
-                })
-              }
-            } catch {
-              /* ignore */
+            if (typeof hostService.commit === 'function') {
+              await hostService.commit((state) => {
+                if (!state) return
+                const owner = state.sessionBindings?.[sessionId]
+                if (owner && owner !== myId) {
+                  throw new Error('该任务的历史会话属于另一个工作台，请在原工作台中打开')
+                }
+                state.sessionBindings = state.sessionBindings || {}
+                state.recentSessions = state.recentSessions || {}
+                state.sessionBindings[sessionId] = myId
+                state.recentSessions[myId] = sessionId
+              })
             }
+            if (typeof hostService.showSession === 'function') await hostService.showSession(sessionId)
+            else if (typeof hostService.openSession === 'function') await hostService.openSession(sessionId)
+            else if (typeof hostService.ensureSession === 'function') await hostService.ensureSession({ sessionId })
+            else if (hostService.ctx?.uiWorkspace?.openSession) await hostService.ctx.uiWorkspace.openSession(sessionId)
+          }
+
+          const currentId = () => {
             try {
-              if (typeof hostService.showSession === 'function') hostService.showSession(sessionId)
-              else if (typeof hostService.openSession === 'function') hostService.openSession(sessionId)
-              else if (typeof hostService.ensureSession === 'function') hostService.ensureSession({ sessionId })
+              return typeof hostService.currentSession === 'function' ? hostService.currentSession() || '' : ''
             } catch {
-              /* ignore */
+              return ''
             }
-            try {
-              if (hostService.ctx?.uiWorkspace?.openSession) {
-                hostService.ctx.uiWorkspace.openSession(sessionId)
-              }
-            } catch {
-              /* ignore */
+          }
+          /**
+           * 等宿主真正把该会话保留到主视图。
+           *
+           * showSession/openSession 只是发起切换，retainedBy.mainView 稍后才落定；
+           * 不等确认就提示「历史记录已恢复」，会出现绿色提示与「未连接」并存的假成功。
+           */
+          const waitForHostSession = async (sessionId, timeoutMs = 2500) => {
+            if (!sessionId) return false
+            const startedAt = Date.now()
+            for (;;) {
+              if (currentId() === sessionId) return true
+              if (Date.now() - startedAt >= timeoutMs) return false
+              await new Promise((done) => setTimeout(done, 100))
             }
+          }
+          const writeContextTo = async (target, text) => {
+            if (typeof target !== 'string' || !target.trim() || !text) return false
+            const sessionId = target.trim()
+            for (let i = 0; i < 12 && currentId() !== sessionId; i += 1) {
+              await new Promise((done) => setTimeout(done, 150))
+            }
+            // Do not write through any channel until the host confirms the target is active.
+            if (currentId() !== sessionId) return false
+            const body = String(text)
+            const write = async (attempt = 0) => {
+              if (currentId() !== sessionId) return false
+              if (injectTextToComposer(body, sessionId)) return true
+              if (attempt >= 6) return false
+              await new Promise((done) => setTimeout(done, 130))
+              return write(attempt + 1)
+            }
+            return write()
           }
 
           // ① 已绑定：直接切换并呈现历史，不注入、不覆盖任何上下文
@@ -3619,12 +4208,29 @@ export function createWorkbenchPanel(React) {
               stillExists = true
             }
             if (stillExists) {
-              reveal(bound)
-              if (options.alwaysInject && options.contextText) {
-                await writeContextTo(bound, options.contextText)
+              await reveal(bound)
+              refreshHostSession()
+              const activated = await waitForHostSession(bound)
+              refreshHostSession()
+              if (!activated) {
+                setToast(
+                  `${options.label || normalized}：已请求打开该节点已绑定的会话，但宿主尚未把该会话切到主视图；` +
+                    `请确认会话存在后从左侧会话列表打开，或稍后再点一次`,
+                )
+                return null
               }
-              setToast(`${options.label || normalized}：已切到该节点的独立会话${options.alwaysInject ? '（讨论提示词已填入对话框）' : '（历史记录已恢复）'}`)
-              return bound
+              let injected = false
+              if (options.alwaysInject && options.contextText) {
+                injected = await writeContextTo(bound, options.contextText)
+              }
+              setToast(
+                options.alwaysInject
+                  ? injected
+                    ? `${options.label || normalized}：已切到该节点的独立会话，讨论提示词已填入对话框`
+                    : `${options.label || normalized}：已恢复独立会话，但未注入提示词；请在该会话中手动粘贴提示词`
+                  : `${options.label || normalized}：已切到该节点的独立会话（历史记录已恢复）`,
+              )
+              return options.alwaysInject && options.contextText && !injected ? null : bound
             }
             bound = null
           }
@@ -3718,63 +4324,50 @@ export function createWorkbenchPanel(React) {
           }
 
           if (created) {
-            reveal(created)
+            let savedBinding = false
             try {
-              await postRibOp({ project: rootPath, op: 'session-bind', key: normalized, sessionId: created })
+              const saved = await postRibOp({ project: rootPath, op: 'session-bind', key: normalized, sessionId: created })
+              savedBinding = Boolean(
+                saved && saved.ok === true && saved.key === normalized && saved.sessionId === created,
+              )
             } catch {
-              /* 绑定失败也照常使用本次会话 */
+              savedBinding = false
             }
+            if (!savedBinding) {
+              setToast(
+                `${options.label || normalized}：会话已创建，但节点绑定未能保存；未注入上下文，请检查项目状态后重试`,
+              )
+              return null
+            }
+            await reveal(created)
           }
 
-          /**
-           * v3.29：把本节点的上下文写进**本节点那个会话**的输入框。
-           *
-           * 两个必须满足的前提（否则就是「默认输入的上下文错误」）：
-           *   ① 等宿主真正切到这个会话（currentSession === target），再写；
-           *   ② 写入时**显式带上 target**，即使切换还没落地也不会写错会话。
-           */
-          const writeContextTo = async (target, text) => {
-            if (!text) return false
-            const currentId = () => {
-              try {
-                return (
-                  (typeof hostService.currentSession === 'function' ? hostService.currentSession() : null) ||
-                  hostService.lastSession ||
-                  (hostService.nativeLocation && hostService.nativeLocation.sessionId) ||
-                  ''
-                )
-              } catch {
-                return ''
-              }
-            }
-            // ① 等会话切换完成（最多约 1.8s）
-            if (target) {
-              for (let i = 0; i < 12; i += 1) {
-                if (currentId() === target) break
-                await new Promise((done) => setTimeout(done, 150))
-              }
-            }
-            // ② 写入时带目标会话 id，避免写进旧会话
-            const body = String(text)
-            const write = async (attempt = 0) => {
-              if (injectTextToComposer(body, target || '')) return true
-              if (attempt >= 6) return false
-              await new Promise((done) => setTimeout(done, 130))
-              return write(attempt + 1)
-            }
-            return write()
+          const activated = created ? await waitForHostSession(created) : false
+          refreshHostSession()
+          let injected = false
+          if (activated && options.contextText) {
+            injected = await writeContextTo(created, options.contextText)
           }
-
-          // ③ 把继承链起点写进「本节点的对话」
-          await writeContextTo(created || '', options.contextText)
-          setToast(
-            created
-              ? `${options.label || normalized}：已新建该节点的独立对话，并按继承链注入上下文`
-              : `${options.label || normalized}：宿主未提供可用的新建对话接口，已退回当前对话；` +
-                `请用宿主「新建对话」后右键该节点选「绑定当前对话」把它独立出来`,
-          )
-          return created || null
-        } catch {
+          if (created && activated) {
+            setToast(
+              injected
+                ? `${options.label || normalized}：已新建该节点的独立对话，并按继承链注入上下文`
+                : `${options.label || normalized}：已创建独立会话，但未注入上下文；请确认该会话已打开后手动粘贴`,
+            )
+          } else if (created) {
+            setToast(
+              `${options.label || normalized}：已创建独立会话，但宿主尚未把该会话切到主视图；` +
+                `请从左侧会话列表打开，或稍后再点一次`,
+            )
+          } else {
+            setToast(
+              `${options.label || normalized}：未能创建或确认独立会话，未注入任何上下文；` +
+                `请手动新建会话并绑定到该节点后，再将上下文粘贴到该会话`,
+            )
+          }
+          return options.alwaysInject && options.contextText && !injected ? null : created || null
+        } catch (problem) {
+          setToast(`打开原生对话失败：${networkMessage(problem)}`)
           return null
         } finally {
           switchingSessionFor.current = ''
@@ -3783,45 +4376,11 @@ export function createWorkbenchPanel(React) {
       [hostService, injected.entry, rootPath, injectTextToComposer],
     )
 
-    // 首屏自动检测：如果当前会话未激活，自动激活并嵌入（防抖且仅执行一次，避免无限循环）！
+    // Host diagnostics are read-only; session activation must remain user-driven.
     React.useEffect(() => {
-      if (!hostService || hasAttemptedAttach.current) return
-      hasAttemptedAttach.current = true
-
-      // v3.25：把宿主真实的会话 API 清单落盘（control/rdw-diag.json）。
-      // 宿主 pack 后方法名被压缩，静态分析拿不到；这条诊断让插件自己「报出」
-      // 可用方法，既用于自适应新建会话，也便于事后核对。
+      if (!hostService || hasReportedHostDiagnostics.current) return
+      hasReportedHostDiagnostics.current = true
       reportHostDiagnostics().catch(() => {})
-
-      try {
-        const myId = (injected.entry && injected.entry.id) || 'zhuanz/research-dag-workbench'
-        const cur =
-          (typeof hostService.currentSession === 'function' ? hostService.currentSession() : null) ||
-          hostService.lastSession ||
-          hostService.nativeLocation?.sessionId ||
-          hostService.state?.recentSessions?.[myId] ||
-          'session-d57c7053-0ca9-4e2d-a4bb-fe93b220ffe7'
-
-        if (!cur) return
-
-        const isCurrentActive =
-          typeof hostService.ownsSession === 'function' &&
-          hostService.ownsSession(cur) &&
-          typeof hostService.currentSession === 'function' &&
-          hostService.currentSession() === cur
-
-        if (isCurrentActive) return
-
-        if (typeof hostService.showSession === 'function') {
-          hostService.showSession(cur)
-        } else if (typeof hostService.openSession === 'function') {
-          hostService.openSession(cur)
-        } else if (typeof hostService.ensureSession === 'function') {
-          hostService.ensureSession({ sessionId: cur }).catch(() => {})
-        }
-      } catch (err) {
-        /* ignore */
-      }
     }, [hostService])
 
     /* --------------------------------------------------------------- 渲染 */
@@ -3982,6 +4541,8 @@ export function createWorkbenchPanel(React) {
       error: fishboneError,
       selectedModule,
       selectedRib,
+      hiddenSpine: fishbone && Array.isArray(fishbone.hiddenSpine) ? fishbone.hiddenSpine : [],
+      onRestoreHiddenModules: restoreHiddenModules,
       session: sessionView,
       displayMode: fishboneDisplayMode,
       setDisplayMode: setFishboneDisplayMode,
@@ -3990,7 +4551,7 @@ export function createWorkbenchPanel(React) {
       // v3.9：主支行内联操作（↑ ↓ ×）与右键菜单共用同一组处理函数
       onMoveModule: (moduleId, offset) => moveModule(moduleId, offset),
       onRemoveModule: (moduleId) => removeModule(moduleId),
-      onAddModule: () => setModuleDialog({ mode: 'add', id: '', name: '', error: '' }),
+      onAddModule: openAddModuleDialog,
       onRenameModule: (moduleId, currentName) =>
         setModuleDialog({ mode: 'rename', moduleId, id: moduleId, name: currentName || moduleId, error: '' }),
       onRefresh: () => loadFishbone(rootPath),
@@ -4035,6 +4596,9 @@ export function createWorkbenchPanel(React) {
       canStartChat,
       onStartChat: startChat,
       onAttachSession: attachCurrentSession,
+      /* v3.10.2 长文本折叠：目标卡正文与任务综合条说明 */
+      collapsedText,
+      onToggleCollapsedText: toggleCollapsedText,
       middleTab,
       onSelectMiddleTab: setMiddleTab,
       middleMode,
@@ -4066,15 +4630,12 @@ export function createWorkbenchPanel(React) {
         setSelectedRib(null)
         setRibWorkData(null)
         setSessionView(null)
-        const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
-        const prompt = buildGoalDiscussionPrompt({
-          title: fishboneHead.title || (server && server.project && server.project.title) || '',
-          goal: goalMeta.goal || (goalDraft.card && goalDraft.card.question) || '',
-          draft: (goalDraft.card && goalDraft.card.title) || '',
-        })
-        openSessionForNode('goal', { label: '研究目标', contextText: prompt, alwaysInject: true })
+        startGoalDiscussion()
       },
       onScaffoldRecommended: scaffoldRecommendedModules,
+      mainlineBusy,
+      mainlineDisabled: Boolean(busy || goalBusy || mainlineBusy),
+      mainlineProgress: mainlineRun && sameProjectRoot(mainlineRun.project, rootPath) ? mainlineRun.run.json : null,
     }
 
     /* v4：三栏舞台只渲染三栏（外壳 .rdw-stage 承载网格）。 */
@@ -4095,7 +4656,7 @@ export function createWorkbenchPanel(React) {
           goal: goalMeta.goal,
           missing: goalMeta.missing,
           falsifiable: goalMeta.falsifiable,
-          busy: goalBusy,
+          busy: goalBusy || mainlineBusy,
           onField: changeGoalField,
           onLayer: changeGoalLayer,
           onSyncGoal: syncGoalFromCard,
@@ -4664,6 +5225,7 @@ export function createWorkbenchPanel(React) {
       renderSproutDialog(h, {
         dialog: sproutDialog,
         spine: fishbone && Array.isArray(fishbone.spine) ? fishbone.spine : [],
+        branches: getKnownBranches(),
         // v3.2：可选父分支（分支之间也能分叉）
         parents:
           fishbone && Array.isArray(fishbone.ribs)
@@ -4676,12 +5238,27 @@ export function createWorkbenchPanel(React) {
       }),
       renderModuleDialog(h, {
         dialog: moduleDialog,
+        modules: getKnownModules(),
         busy: Boolean(busy),
         onField: (name, value) => {
           setModuleDialog((previous) => (previous ? Object.assign({}, previous, { [name]: value, error: '' }) : previous))
         },
         onConfirm: submitModuleDialog,
         onCancel: () => setModuleDialog(null),
+      }),
+      // v3.11 讨论式主线：研究类型 + 草案 + 对话意见，确认后才创建
+      renderMainlinePlanDialog(h, {
+        plan: mainlinePlan,
+        onFeedback: (value) => setMainlinePlan((previousPlan) => (
+          previousPlan ? Object.assign({}, previousPlan, { feedback: value }) : previousPlan
+        )),
+        onSend: sendMainlineFeedback,
+        onReplan: replanMainline,
+        onConfirm: confirmMainlineCreate,
+        onCancel: () => {
+          if (mainlinePlanBusy) return
+          setMainlinePlan(null)
+        },
       }),
       // 文件预览弹窗挂在面板级（项目流程页与内容页共用；工作区会话已改为整页视图）
       fishboneAvailable || sessionView
@@ -4920,10 +5497,10 @@ export function createWorkbenchPanel(React) {
             h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 5, color: 'var(--rdw-organic-ink)' } }, '🌱 对话选区自动分叉'),
             h('div', {
               style: {
-                fontSize: 11.5, color: 'var(--rdw-organic-ink-2)', maxWidth: 220, maxHeight: 60, overflow: 'hidden',
+                fontSize: 11.5, color: 'var(--rdw-organic-ink-2)', maxWidth: 220, maxHeight: 180, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
                 lineHeight: 1.4, marginBottom: 7, padding: '4px 7px', background: 'var(--rdw-fill-quat)', borderRadius: 'var(--rdw-r-pebble-sm)',
               },
-            }, `"${String(msgSprout.excerpt).slice(0, 80)}${msgSprout.excerpt.length > 80 ? '…' : ''}"`),
+            }, `"${String(msgSprout.excerpt)}"`),
             h('div', { className: 'row', style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
               h('button', {
                 type: 'button',
@@ -4981,7 +5558,7 @@ export function createWorkbenchPanel(React) {
                           },
                         },
                         h('span', { style: { fontFamily: 'var(--rdw-font-mono)', fontSize: 11, color: 'var(--rdw-organic-ink-3)' } }, entry.rib.id),
-                        h('span', { style: { flex: 1, minWidth: 0, fontSize: 12, color: 'var(--rdw-organic-ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.rib.name),
+                        h('span', { style: { flex: 1, minWidth: 0, fontSize: 12, color: 'var(--rdw-organic-ink)', whiteSpace: 'normal', overflowWrap: 'anywhere' } }, entry.rib.name),
                         h('span', { style: { fontSize: 11, color: 'var(--rdw-organic-ink-3)', flex: '0 0 auto' } }, entry.deletedAt ? new Date(entry.deletedAt).toLocaleDateString() : ''),
                         h('button', {
                           type: 'button',

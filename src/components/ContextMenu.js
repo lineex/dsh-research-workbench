@@ -115,7 +115,7 @@ export function renderHoverCard(h, card, onClose) {
       { className: 'rdw-hovercard-title' },
       h('span', null, rib.id),
       h('span', { style: { color: 'var(--rdw-organic-ink-3)', fontWeight: 400 } }, '·'),
-      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, rib.name),
+      h('span', { style: { flex: 1, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, rib.name),
       h(
         'span',
         { style: { flex: '0 0 auto', fontSize: 11, color: 'var(--rdw-organic-ink-3)' } },
@@ -172,13 +172,13 @@ export function renderInlineSprout(h, form, onChange, onSubmit, onCancel) {
               background: 'var(--rdw-fill-quat)',
               borderRadius: 'var(--rdw-r-pebble-sm)',
               marginBottom: 6,
-              maxHeight: 48,
-              overflow: 'hidden',
               lineHeight: 1.35,
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
               fontStyle: 'italic',
             },
           },
-          `源对话：“${form.messageExcerpt.slice(0, 60)}${form.messageExcerpt.length > 60 ? '…' : ''}”`,
+          `源对话：“${form.messageExcerpt}”`,
         )
       : null,
     h('input', {

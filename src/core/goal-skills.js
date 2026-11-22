@@ -249,7 +249,66 @@ export function buildGoalDiscussionPrompt(context) {
     '   node tools/dag.mjs sprout --module <moduleId> --id <branchId> --name <分支名> --prompt "<探索任务>"',
     '',
     '研究者对所创建的全部主支与分支拥有完整的修改权限（可自由增删、上下重排、重命名、阻断、一键回连），且每个节点都将自动拥有专属独立对话并继承前序成稿。',
+     '',
+     '要求：第 1 步做完请停下来等我确认，再进入第 2 步；第 2 步确立后再展开第 3 步主支与分支的完整建构规划。',
     '',
-    '要求：第 1 步做完请停下来等我确认，再进入第 2 步；第 2 步确立后再展开第 3 步主支与分支的完整建构规划。',
-  ].join('\n')
+    ].join('\n')
+}
+
+/**
+ * 原生 DSH 会话中的主线创建脚手架。
+ *
+ * 与工作台的只读方案弹窗不同，这段提示词直接交给宿主会话里的 AI：
+ * 先讨论、再确认、最后才允许执行 DAG 写操作。这样用户可以在原生会话
+ * 中自由追问，同时保留项目文件的显式确认闸门。
+ */
+export function buildMainlineDiscussionPrompt(context) {
+  const source = context && typeof context === 'object' ? context : {}
+  const title = String(source.title || '').trim()
+  const goal = String(source.goal || '').trim()
+  const draft = String(source.draft || '').trim()
+  const projectRoot = String(source.projectRoot || '').trim()
+  const existingModules = Array.isArray(source.existingModules) ? source.existingModules : []
+  const existingBranches = Array.isArray(source.existingBranches) ? source.existingBranches : []
+  const moduleLines = existingModules.map((module) => {
+    const item = module && typeof module === 'object' ? module : { id: module }
+    return `  - ${String(item.id || '').trim()}${item.name ? `：${String(item.name).trim()}` : ''}${item.hidden ? '（当前已收起，仍然占用 ID）' : ''}`
+  }).filter((line) => line !== '  - ')
+  const branchLines = existingBranches.map((branch) => {
+    const item = branch && typeof branch === 'object' ? branch : { id: branch }
+    return `  - ${String(item.id || '').trim()}${item.module ? `（所属主支 ${String(item.module).trim()}）` : ''}`
+  }).filter((line) => line !== '  - ')
+  return [
+    '【AI 创建研究主线 · 原生 DSH 会话】',
+    '',
+    '你是当前研究项目的主线架构协作者。请在这个原生会话中完成“讨论 → 方案 → 明确确认 → 创建”的闭环。',
+    title ? `项目：${title}` : '',
+    goal ? `当前研究目标：${goal}` : '',
+    draft ? `研究目标草稿：${draft}` : '',
+    projectRoot ? `项目目录：${projectRoot}` : '',
+    '',
+    '当前项目已占用的 ID（包括已收起的主支，禁止重复使用）：',
+    ...(moduleLines.length ? ['现有主支：', ...moduleLines] : ['现有主支：无']),
+    ...(branchLines.length ? ['现有分支：', ...branchLines] : ['现有分支：无']),
+    '如果你为新阶段提出 ID，先对照以上清单并保证全项目唯一；分支 ID 同样全项目唯一。',
+    '',
+    '阶段 1 · 先讨论，不写文件：',
+    '- 先判断研究类型与关键方法学阶段，指出目标中仍缺失的假设、数据或判别证据。',
+    '- 先审阅上方现有主支/分支清单；已存在阶段默认复用，不重复创建；只提出确有必要的新节点。',
+    '- 询问必要的澄清问题；根据我的回答逐步收敛，不要一次性替我拍板。',
+    '- 提出 3–6 个前后递进的主支（研究阶段）以及每个主支的初始探索分支。',
+    '- 每个新增主支给出稳定且未占用的 id 和明确产出；每个新增分支给出项目内唯一 id、所属主支、任务和验收标准。',
+    '',
+    '安全闸门：',
+    '- 在我明确说出“确认创建”或同等明确的确认语句前，绝对不要执行命令、修改文件、创建主支或创建分支。',
+    '- 讨论阶段只展示方案、风险、依赖和可执行命令草案；不得把“看起来满意”当成确认。',
+    '',
+    '阶段 2 · 用户确认后才创建：',
+    '- 先复述最终的主支与分支清单、将要写入的项目目录和可能的风险，等待我最后确认。',
+    '- 确认后，优先使用当前项目可用的 DAG 工具创建主支与初始分支；逐项报告执行结果。',
+    '- 如果当前会话没有执行工具权限，不要假装成功；输出完整、可复制的 CLI 命令并说明需要我授权或执行。',
+    '- 创建完成后报告实际创建的 id、失败项和下一步建议，不要覆盖已有节点。',
+    '',
+    '现在从阶段 1 开始：先分析研究类型和当前目标，提出第一轮澄清问题与主线草案。',
+  ].filter((line) => line !== null).join('\n')
 }

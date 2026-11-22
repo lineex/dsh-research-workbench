@@ -122,24 +122,24 @@ if (/const moveRib = async/.test(readFileSync(resolve(ROOT, 'src', 'WorkbenchPan
       if (/const injectTextToComposer = React\.useCallback\(\s*\(text, sessionIdHint\)/.test(panel)) {
         ok('注入支持显式指定目标会话（不再只认「当前会话」）')
       } else bad('注入仍只认当前会话（切换未完成时会写错会话）')
-      if (/const curSession =[\s\S]{0,260}sessionIdHint/.test(panel)) ok('目标会话优先于当前会话')
+      if (/const curSession = explicitSession \|\| null/.test(panel)) ok('目标会话优先于当前会话')
       else bad('没有优先使用目标会话')
       if (/const writeContextTo = async \(target, text\)/.test(panel)) ok('统一走 writeContextTo(target, text)')
       else bad('缺统一的上下文写入函数')
       const wc = (panel.match(/const writeContextTo = async[\s\S]*?\n          \}/) || [''])[0]
-      if (/currentId\(\) === target/.test(wc)) ok('写入前等待会话切换完成')
-      else bad('没有等待切换（会写进旧会话）')
-      if (/injectTextToComposer\(body, target/.test(wc)) ok('写入时带目标会话 id')
+      if (/currentId\(\) !== sessionId/.test(wc) && /attempt >= 6/.test(wc)) ok('写入前确认目标会话已激活，并重试等待输入框就绪')
+      else bad('没有等待会话激活/输入框就绪（可能写入旧会话）')
+      if (/injectTextToComposer\(body, sessionId\)/.test(wc)) ok('写入时带目标会话 id')
       else bad('写入没带目标 id')
-      if (/await writeContextTo\(created \|\| ''/.test(panel)) ok('主流程统一调用 writeContextTo')
-      else bad('主流程没走统一写入')
+      if (/await writeContextTo\(created, options\.contextText\)/.test(panel)) ok('新建节点会话统一调用 writeContextTo')
+      else bad('新建节点会话未走统一写入')
     }
 
     /* ---- v3.30 严格按节点独立会话：有历史恢复，无历史新建，绝不跨节点偷盗会话 ---- */
     {
-      if (/if \(bound\) \{[\s\S]*?stillExists[\s\S]*?reveal\(bound\)[\s\S]*?return bound/.test(panel)) {
-        ok('有历史的节点直接 reveal(bound) 恢复历史且立刻 return，不覆写上下文')
-      } else bad('有历史的节点未正确恢复或被后续覆盖')
+      if (/if \(bound\) \{[\s\S]*?stillExists[\s\S]*?reveal\(bound\)[\s\S]*?options\.alwaysInject/.test(panel)) {
+        ok('已绑定会话默认恢复历史；仅显式 alwaysInject 的目标讨论会话才会重填提示词')
+      } else bad('已绑定会话的显式注入条件不清晰')
       if (!/claimOrphanSession/.test(panel)) {
         ok('已彻底移除 claimOrphanSession（防止点击新分支时把其他分支的会话强行认领过来）')
       } else bad('仍存在 claimOrphanSession，会导致分支间串会话')
@@ -258,8 +258,8 @@ if (/const moveRib = async/.test(readFileSync(resolve(ROOT, 'src', 'WorkbenchPan
     if (boundBranch && !/injectTextToComposer/.test(boundBranch)) ok('切回已绑定会话时不注入上下文（不覆盖历史）')
     else bad('切回老会话仍注入上下文（会污染该对话历史）')
 
-    if (/writeContextTo\(created \|\| ''/.test(body)) ok('未绑定时把继承链上下文写入本节点会话')
-    else bad('未绑定时没有注入上下文')
+      if (/writeContextTo\(created, options\.contextText\)/.test(body) && /writeContextTo\(bound, options\.contextText\)/.test(body)) ok('目标会话创建或恢复后写入上下文脚手架')
+      else bad('目标会话创建/恢复后没有注入所需上下文')
 
     // key 必须带主支前缀，避免不同主支下的同名分支互相串
     if (/openSessionForNode\(`branch:\$\{rib\.module\}\/\$\{rib\.id\}`/.test(panel)) ok('分支 key 含主支前缀（同名分支不串会话）')
@@ -315,15 +315,14 @@ if (/const moveRib = async/.test(readFileSync(resolve(ROOT, 'src', 'WorkbenchPan
     else bad('仍会把 project 对象拼成 [object Object]')
   }
 
-  /* ---- v3.16 讨论必须发生在右侧原生对话框里，而不是只在剪贴板 ---- */
+  /* ---- v3.16 讨论必须在目标绑定的原生会话中进行，并等待输入框就绪 ---- */
   {
     const idx = panel.indexOf('const startGoalDiscussion = async () => {')
-    const startFn = idx >= 0 ? panel.slice(idx, idx + 2000) : ''
-    // v3.23：讨论不再自动弹出右侧空壳侧栏（宿主会话已在中栏），只要求把提示词写进输入框
-    if (/attachCurrentSession\(\)/.test(startFn)) ok('「开始讨论」挂载/激活宿主会话')
-    else bad('「开始讨论」未挂载宿主会话')
-    if (/writeWithRetry/.test(startFn)) ok('「开始讨论」对输入框未就绪做重试')
-    else bad('「开始讨论」没有重试（原生节点刚挂上会写不进去）')
+    const startFn = idx >= 0 ? panel.slice(idx, idx + 1800) : ''
+    if (/openSessionForNode\('goal',\s*\{[\s\S]*?alwaysInject:\s*true/.test(startFn)) ok('「开始讨论」打开并注入目标专属原生会话')
+    else bad('「开始讨论」未打开目标专属原生会话')
+    if (/const write = async \(attempt = 0\)/.test(panel) && /return write\(attempt \+ 1\)/.test(panel)) ok('原生输入框尚未就绪时安全重试注入')
+    else bad('目标会话脚手架缺少输入框就绪重试')
     if (/onSyncGoal: syncGoalFromCard/.test(panel)) ok('「生成研究目标」已接 syncGoalFromCard')
     else bad('「生成研究目标」未接线')
   }

@@ -15,8 +15,6 @@ import {
   normalizeQuestions,
   phaseLabel,
   reviewKeyOf,
-  takeLines,
-  truncateText,
 } from '../core/constants.js'
 import { renderStatusBadge } from '../components/StatusBadge.js'
 import { emptyBodyStyle, emptyIconStyle, emptyStateStyle, emptyTitleStyle } from '../core/theme.js'
@@ -203,7 +201,7 @@ export function renderContentView(h, props) {
     const moduleId = (item && item.module) || moduleFromHandoffPath(item && item.path)
     const stream = (item && item.stream) || '待决定'
     const version = (item && item.version) || 1
-    const question = firstLineText(normalizeQuestions(item && item.questions), 120)
+    const question = normalizeQuestions(item && item.questions)
     attentionNodes.push({
       key: `pending-${(item && item.path) || attentionNodes.length}`,
       kind: 'pending',
@@ -226,7 +224,7 @@ export function renderContentView(h, props) {
           ),
           h('span', { style: { ...chip, fontSize: 12 } }, `${moduleId} · ${stream} v${version}`),
         ),
-        h('div', { style: contentBody }, question || '有一项决定等你确认'),
+        h('div', { style: { ...contentBody, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, question || '有一项决定等你确认'),
         h(
           'div',
           { style: { ...row, justifyContent: 'flex-end', gap: 6, marginTop: 4 } },
@@ -267,7 +265,7 @@ export function renderContentView(h, props) {
           h('span', { style: { ...chip, color: 'var(--rdw-st-provisional)', borderColor: 'color-mix(in srgb,var(--rdw-st-provisional) 32%,transparent)' } }, '待复核'),
           h('span', { style: { ...chip, fontSize: 12 } }, `${moduleId} · ${stream} v${version}`),
         ),
-        title ? h('div', { style: contentBody }, truncateText(title, 120)) : null,
+        title ? h('div', { style: contentBody }, title) : null,
         h(
           'div',
           { style: { ...row, justifyContent: 'flex-end', marginTop: 4 } },
@@ -306,7 +304,7 @@ export function renderContentView(h, props) {
           { style: { ...row, marginBottom: 2 } },
           h('span', { style: { ...chip, color: 'var(--rdw-st-blocked)', borderColor: 'color-mix(in srgb,var(--rdw-st-blocked) 32%,transparent)' } }, '阻塞'),
         ),
-        h('div', { style: contentBody }, truncateText(String(blocker), 200)),
+        h('div', { style: contentBody }, String(blocker)),
       ),
     })
   }
@@ -318,8 +316,8 @@ export function renderContentView(h, props) {
     const statusTheme = moduleStatusInfo(status)
     const latestReviewed = latest ? isReviewed(latest) : false
     const canSatisfy = Boolean(latest) && !(reviewByItem && latestReviewed) && !busy
-    const keyLines = latest ? takeLines(latest.keyResults, 3, 120) : []
-    const limitsLine = latest ? firstLineText(latest.limitations, 120) : ''
+    const keyResults = latest ? String(latest.keyResults || '') : ''
+    const limitsLine = latest ? String(latest.limitations || '') : ''
     return h(
       'div',
       { key: `module-${entry.id}`, className: 'rdw-card-hover', style: contentCard },
@@ -352,12 +350,12 @@ export function renderContentView(h, props) {
             h(
               'div',
               { style: { ...contentBody, fontWeight: 600 } },
-              `${truncateText(latest.title || latest.stream || '未命名结果', 80)} · ${latest.stream || ''} v${latest.version || 1}`,
+              `${latest.title || latest.stream || '未命名结果'} · ${latest.stream || ''} v${latest.version || 1}`,
             ),
-            keyLines.length > 0
-              ? h('div', { style: { ...contentBody, marginTop: 2, color: 'inherit', opacity: 0.9 } }, keyLines.join('\n'))
+            keyResults
+              ? h('div', { style: { ...contentBody, marginTop: 2, color: 'inherit', opacity: 0.9, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, keyResults)
               : null,
-            limitsLine ? h('div', { style: { ...muted, marginTop: 2 } }, `限制：${limitsLine}`) : null,
+            limitsLine ? h('div', { style: { ...muted, marginTop: 2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, `限制：${limitsLine}`) : null,
             reviewByItem
               ? h(
                   'div',
@@ -564,7 +562,7 @@ export function renderContentView(h, props) {
                           'div',
                           { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
                           h('span', null, icon),
-                          h('span', { style: { ...STYLES.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, str),
+                          h('span', { style: { ...STYLES.mono, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, str),
                         ),
                         h('span', { style: { fontSize: 12, opacity: 0.7, color: 'var(--rdw-accent)', whiteSpace: 'nowrap', marginLeft: 8 } }, '查看内容 →'),
                       )
@@ -626,8 +624,8 @@ export function renderContentView(h, props) {
   }
 
   const errorsLine = []
-  if (errors.results) errorsLine.push(`results：${truncateText(errors.results, 120)}`)
-  if (errors.status) errorsLine.push(`status：${truncateText(errors.status, 120)}`)
+  if (errors.results) errorsLine.push(`results：${errors.results}`)
+  if (errors.status) errorsLine.push(`status：${errors.status}`)
 
   return h(
     'div',
@@ -659,7 +657,7 @@ export function renderContentView(h, props) {
         h('span', { style: { ...chip, color: 'var(--rdw-st-provisional)', borderColor: 'color-mix(in srgb,var(--rdw-st-provisional) 32%,transparent)' } }, `待决定 ${pendingDecisionCount}`),
         h('span', { style: { ...chip, color: 'var(--rdw-st-blocked)', borderColor: 'color-mix(in srgb,var(--rdw-st-blocked) 32%,transparent)' } }, `阻塞 ${blockedCount}`),
       ),
-      options.networkError ? h('div', { style: { ...muted } }, `网络提示：${truncateText(options.networkError, 160)}`) : null,
+      options.networkError ? h('div', { style: { ...muted } }, `网络提示：${options.networkError}`) : null,
       errorsLine.length > 0 ? h('div', { style: { ...muted } }, `部分数据读取失败：${errorsLine.join('；')}`) : null,
     ),
     attentionVisible.length > 0
@@ -711,7 +709,7 @@ export function renderIdeaDialog(h, props) {
   const busy = Boolean(options.busy)
   const text = typeof dialog.text === 'string' ? dialog.text : ''
   const tag = typeof dialog.tag === 'string' ? dialog.tag : ''
-  const canSave = text.trim().length > 0 && text.trim().length <= 2000 && !busy
+  const canSave = text.trim().length > 0 && !busy
   const call = (handler, ...args) => {
     if (typeof handler === 'function') handler(...args)
   }
@@ -745,7 +743,7 @@ export function renderIdeaDialog(h, props) {
       h(
         'div',
         { style: { ...row, justifyContent: 'space-between', marginTop: 10 } },
-        h('span', { style: muted }, `${text.trim().length} / 2000 字`),
+        h('span', { style: muted }, `${text.trim().length} 字（不限制长度）`),
         h(
           'div',
           { style: { ...row } },
@@ -775,7 +773,7 @@ function renderCsvTable(h, text, ext) {
   const lines = String(text || '').trim().split('\n').filter(Boolean)
   if (lines.length === 0) return h('div', { style: STYLES.muted }, '（空表格）')
   const headers = lines[0].split(sep)
-  const rows = lines.slice(1, 101).map((l) => l.split(sep))
+  const rows = lines.slice(1).map((l) => l.split(sep))
   return h(
     'div',
     { style: { overflowX: 'auto', maxHeight: '55vh', border: '1px solid var(--rdw-line-2)', borderRadius: 'var(--rdw-r-sm)' } },
@@ -822,7 +820,6 @@ function renderCsvTable(h, text, ext) {
         ),
       ),
     ),
-    lines.length > 101 ? h('div', { style: { ...STYLES.muted, padding: '4px 8px', fontSize: 12 } }, `已预览前 100 行（共 ${lines.length - 1} 行）`) : null,
   )
 }
 
@@ -846,7 +843,7 @@ export function renderFileModal(h, fileModal, onClose, onOpenExternal) {
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
           h('span', { style: { fontSize: 16 } }, extIcon),
-          h('strong', { style: { fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fileModal.path),
+          h('strong', { style: { fontSize: 13, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, fileModal.path),
           fileModal.data ? h('span', { style: { ...muted, fontSize: 12 } }, `(${Math.round(fileModal.data.size / 1024 * 10) / 10} KB · ${fileModal.data.lines} 行)`) : null,
         ),
         h('button', { type: 'button', style: { ...button, padding: '2px 8px' }, onClick: onClose }, '✕'),

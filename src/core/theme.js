@@ -1,97 +1,64 @@
 /**
- * 研究项目 DAG 工作台 — 设计令牌层（v3.4）。
- *
- * 设计语言来自三个参照项目的共同经验：
- *   - OliverLiy/projectHub：宿主令牌 → 本地别名 → 回退值 三段式；
- *   - gjz18342624299-arch/dsh-content-workbench：低饱和紫主色 + 半透明同色徽章 + 3px 焦点环；
- *   - cinderzhan/bianqu-workbench：容器查询断点 + 工具栏紧凑化 + 卡片栅格自适应。
- *
- * 核心原则：
- *   1. **一切颜色走变量**。组件里不再出现裸 hex / rgba，避免明暗主题下「配色不对」。
- *   2. **宿主优先**。能用 `--dsw-alias-*`（DSH Desktop 主题）表达的就用宿主变量，
- *      本地只定义「宿主没给但本工作台需要」的少量语义色，并给静态回退值。
- *   3. **三层结构**：宿主 token → `--rdw-*` 语义别名 → 组件内联样式。
- *   4. **形状参与语义**：圆点=状态、圆角方块=分类、3px 左竖条=分组强调（色弱友好）。
- */
-
-/**
- * 令牌定义（挂在 `.rdw-shell` 上，覆盖整页与所有内联浮层）。
- *
- * 注意：宿主浅色主题下 `bg-base / layer-1 / layer-2 / layer-3` 全是纯白，
- * 靠 border 分层；因此「凹陷底色」需要自己用 color-mix 造（sunken）。
- */
-/**
- * 研究项目 DAG 工作台 — 设计令牌层（v3.5 高阶学术美学版）。
- *
- * 作者：lineex (https://github.com/lineex)
- *
- * 融合顶尖工作台设计经验：
- *   - OliverLiy/projectHub：现代多维度看板、KPI 层次、手绘 SVG 数据图表、多层微弥散阴影；
- *   - gjz18342624299-arch/dsh-content-workbench：低饱和学术配色、优雅色块软底、三栏流式布局；
- *   - cinderzhan/bianqu-workbench：容器查询自适应、极窄工具栏唯一性、精致胶囊药丸；
- *   - sara2398/xiaohongshu-note-workbench：轻盈直观的卡片与微交互反馈。
- *
- * 核心审美原则：
- *   1. 【科学克制与层次】：冷灰底色（#f8fafc / #0f172a）配合科研靛蓝（#4f46e5 / #3b82f6），拒绝高饱和塑料感。
- *   2. 【语义双编码】：所有状态均由「颜色 + 形状 + 标签」三重表达，对色弱极度友好。
- *   3. 【微立体与弥散光影】：卡片采用 1px 发丝边线 + 悬停微微浮起（-2px），主支采用渐变管线与发光节点。
- *   4. 【全套明暗主题支持】：支持 DSH Desktop 原生深色主题自适应。
+ * Research workbench design tokens.
+ * Token flow (three layers): host tokens -> local semantic aliases -> component styles.
+ * 设计令牌三段式：宿主令牌 -> 本地语义别名 -> 组件样式。
+ * Neutral surfaces, readable hierarchy, restrained accents, and accessible status colors.
+ * The same component system supports light and dark host themes.
  */
 
 export const RDW_THEME_CSS = `
 .rdw-shell{
-  /* —— 画布与面板表面 —— */
-  --rdw-bg:var(--dsw-alias-bg-base,#f8fafc);
-  --rdw-panel:var(--dsw-alias-bg-layer-1,#ffffff);
-  --rdw-panel-2:var(--dsw-alias-bg-layer-2,#fbfcfd);
-  --rdw-panel-3:var(--dsw-alias-bg-layer-3,#f1f5f9);
+  --rdw-bg:#f3f5f7;
+  --rdw-panel:#ffffff;
+  --rdw-panel-2:#f8f9fb;
+  --rdw-panel-3:#eef1f4;
   --rdw-sunken:color-mix(in srgb,var(--rdw-text) 4%,var(--rdw-panel));
   --rdw-sunken-2:color-mix(in srgb,var(--rdw-text) 7%,var(--rdw-panel));
-  --rdw-hover:color-mix(in srgb,var(--rdw-text) 5%,transparent);
+  --rdw-hover:rgba(30,43,56,.05);
 
-  /* —— 文字排版层次 —— */
-  --rdw-text:var(--dsw-alias-label-primary,#0f172a);
-  --rdw-text-2:var(--dsw-alias-label-secondary,#475569);
-  --rdw-text-3:var(--dsw-alias-label-tertiary,#64748b);
-  --rdw-text-4:var(--dsw-alias-label-caption,#94a3b8);
-  --rdw-on-brand:var(--dsw-alias-label-primary-foreground,#ffffff);
+  /* —— 文字层级 —— */
+  --rdw-text:#1e2933;
+  --rdw-text-2:#4b5865;
+  --rdw-text-3:#667380;
+  --rdw-text-4:#87929d;
+  --rdw-on-brand:#ffffff;
 
-  /* —— 边框与发丝线 —— */
-  --rdw-line:var(--dsw-alias-border-l1,rgba(15,23,42,.06));
-  --rdw-line-2:var(--dsw-alias-border-l2,rgba(15,23,42,.10));
-  --rdw-line-3:var(--dsw-alias-border-l3,rgba(15,23,42,.16));
+  /* —— 边界 —— */
+  --rdw-line:rgba(30,43,56,.075);
+  --rdw-line-2:rgba(30,43,56,.11);
+  --rdw-line-3:rgba(30,43,56,.17);
 
-  /* —— 品牌与核心语义 —— */
-  --rdw-brand:var(--dsw-alias-brand-primary,#0f172a);
-  --rdw-brand-hover:var(--dsw-alias-button-primary-hover,#1e293b);
-  --rdw-brand-gradient:linear-gradient(135deg,#1e293b 0%,#3b82f6 100%);
-  --rdw-accent:var(--dsw-alias-state-business-primary,#3b82f6);
-  --rdw-accent-dark:#2563eb;
-  --rdw-danger:var(--dsw-alias-state-error-primary,#e11d48);
-  --rdw-warn:var(--dsw-alias-state-warn-primary,#d97706);
-  --rdw-ok:var(--dsw-alias-state-success-primary,#059669);
-  --rdw-idle:var(--dsw-alias-state-idle-primary,#94a3b8);
+  /* —— brand and semantic action colors —— */
+  --rdw-brand:#304960;
+  --rdw-brand-hover:#263d50;
+  --rdw-brand-gradient:linear-gradient(135deg,#405b73 0%,#506f8d 100%);
+  --rdw-accent:var(--rdw-sys-blue);
+  --rdw-accent-dark:#3e5e7b;
+  --rdw-danger:#aa5a5a;
+  --rdw-warn:#967249;
+  --rdw-ok:#4e7965;
+  --rdw-idle:#74808b;
 
-  /* 语义半透软底（明暗模式通透高级） */
-  --rdw-accent-soft:color-mix(in srgb,var(--rdw-accent) 12%,transparent);
-  --rdw-danger-soft:color-mix(in srgb,var(--rdw-danger) 12%,transparent);
-  --rdw-warn-soft:color-mix(in srgb,var(--rdw-warn) 14%,transparent);
-  --rdw-ok-soft:color-mix(in srgb,var(--rdw-ok) 13%,transparent);
+  /* Restrained semantic tints keep status color informative, not decorative. */
+  --rdw-accent-soft:color-mix(in srgb,var(--rdw-accent) 11%,transparent);
+  --rdw-danger-soft:color-mix(in srgb,var(--rdw-danger) 10%,transparent);
+  --rdw-warn-soft:color-mix(in srgb,var(--rdw-warn) 10%,transparent);
+  --rdw-ok-soft:color-mix(in srgb,var(--rdw-ok) 10%,transparent);
 
-  /* —— 科研状态色体系（学术级严谨配色）—— */
-  --rdw-st-draft:var(--dsw-alias-label-tertiary,#64748b);
-  --rdw-st-provisional:var(--dsw-alias-state-warn-primary,#d97706);
-  --rdw-st-accepted:var(--dsw-alias-state-success-primary,#059669);
-  --rdw-st-rejected:#e11d48;
-  --rdw-st-superseded:#7c3aed;
-  --rdw-st-blocked:#ea580c;
+  /* —— research status colors —— */
+  --rdw-st-draft:#74808b;
+  --rdw-st-provisional:#967249;
+  --rdw-st-accepted:#4e7965;
+  --rdw-st-rejected:#aa5a5a;
+  --rdw-st-superseded:#786b8b;
+  --rdw-st-blocked:#a96947;
 
-  --rdw-st-draft-soft:color-mix(in srgb,var(--rdw-st-draft) 12%,transparent);
-  --rdw-st-provisional-soft:color-mix(in srgb,var(--rdw-st-provisional) 13%,transparent);
-  --rdw-st-accepted-soft:color-mix(in srgb,var(--rdw-st-accepted) 13%,transparent);
-  --rdw-st-rejected-soft:color-mix(in srgb,var(--rdw-st-rejected) 12%,transparent);
-  --rdw-st-superseded-soft:color-mix(in srgb,var(--rdw-st-superseded) 12%,transparent);
-  --rdw-st-blocked-soft:color-mix(in srgb,var(--rdw-st-blocked) 13%,transparent);
+  --rdw-st-draft-soft:color-mix(in srgb,var(--rdw-st-draft) 10%,transparent);
+  --rdw-st-provisional-soft:color-mix(in srgb,var(--rdw-st-provisional) 10%,transparent);
+  --rdw-st-accepted-soft:color-mix(in srgb,var(--rdw-st-accepted) 10%,transparent);
+  --rdw-st-rejected-soft:color-mix(in srgb,var(--rdw-st-rejected) 9%,transparent);
+  --rdw-st-superseded-soft:color-mix(in srgb,var(--rdw-st-superseded) 10%,transparent);
+  --rdw-st-blocked-soft:color-mix(in srgb,var(--rdw-st-blocked) 10%,transparent);
 
   /* —— 项目流程主线科研管线色 —— */
   --rdw-bone:color-mix(in srgb,var(--rdw-text) 24%,transparent);
@@ -102,17 +69,17 @@ export const RDW_THEME_CSS = `
   --rdw-plate:color-mix(in srgb,var(--rdw-accent) 8%,var(--rdw-panel));
   --rdw-plate-line:color-mix(in srgb,var(--rdw-accent) 28%,transparent);
 
-  /* —— 圆角与规格 —— */
-  --rdw-r-xs:var(--dsw-radius-xs,4px);
-  --rdw-r-sm:var(--dsw-radius-sm,8px);
-  --rdw-r-md:var(--dsw-radius-md,12px);
-  --rdw-r-lg:var(--dsw-radius-lg,16px);
+  /* —— compact, consistent corner and shadow scale —— */
+  --rdw-r-xs:4px;
+  --rdw-r-sm:6px;
+  --rdw-r-md:8px;
+  --rdw-r-lg:10px;
   --rdw-r-pill:999px;
 
-  /* —— 现代弥散层级阴影（Tailwind / Linear 级）—— */
-  --rdw-shadow-1:0 1px 3px rgba(15,23,42,.06),0 1px 2px rgba(15,23,42,.04);
-  --rdw-shadow-2:0 6px 16px -2px rgba(15,23,42,.08),0 2px 6px -1px rgba(15,23,42,.04);
-  --rdw-shadow-3:0 18px 36px -4px rgba(15,23,42,.12),0 6px 16px -2px rgba(15,23,42,.06);
+  /* —— restrained depth; borders carry most of the hierarchy —— */
+  --rdw-shadow-1:0 1px 2px rgba(15,23,42,.04);
+  --rdw-shadow-2:0 4px 10px rgba(15,23,42,.07);
+  --rdw-shadow-3:0 12px 24px rgba(15,23,42,.12);
 
   /* —— 缓动与动效 —— */
   --rdw-ease:cubic-bezier(.22,.61,.36,1);
@@ -123,190 +90,186 @@ export const RDW_THEME_CSS = `
   --rdw-font-mono:var(--ds-font-family-code,'SF Mono',SFMono-Regular,ui-monospace,Menlo,Monaco,Consolas,'Liberation Mono',monospace);
 
   /* ═══════════════════════════════════════════════════════════════════════
-   * Apple / macOS 原生语汇层（v5）
-   *
-   * 用户反馈「排版太多密集的字体」——根因是旧版把 9px/9.5px/10px/10.5px/11px
-   * 五级「微字号」混用，信息层级靠字号堆叠而非字重/灰度区分。
-   *
-   * 新规则（对齐 macOS 原生 App）：
-   *   1. 【字号阶梯收敛到 4 级】11（辅助）/ 12（正文小）/ 13（正文）/
-   *      15（区块标题）/ 20（页面标题）。不再出现 9px/9.5px/10px。
-   *   2. 【层级靠字重 + 灰度】font-weight 只用 400 / 500 / 600；
-   *      次要信息降到 label-3 灰度，而不是缩小字号。
-   *   3. 【系统语义色】蓝/绿/橙/红/灰五色，全部用淡底 tinted capsule 表达。
-   *   4. 【材质分层】毛玻璃（vibrancy）+ 白面 + 极轻阴影，不靠满屏边框。
-   *   5. 【连续圆角】7 / 10 / 13 / 18 / pill——观感接近 Apple 连续曲率。
+   * Interface hierarchy
+   *   1. Keep secondary text readable; use weight and contrast for hierarchy.
+   *   2. Reserve color for actions and research status, not decoration.
+   *   3. Use solid surfaces, thin dividers, and compact 5/8/10/12px corners.
+   *   4. Apply the same component structure to light and dark host themes.
    * ═══════════════════════════════════════════════════════════════════════ */
 
-  /* —— 系统语义色（macOS light）—— */
-  --rdw-sys-blue:#007aff;
-  --rdw-sys-green:#34c759;
-  --rdw-sys-orange:#ff9500;
-  --rdw-sys-red:#ff3b30;
-  --rdw-sys-gray:#8e8e93;
+  /* —— quiet semantic palette (light) —— */
+  --rdw-sys-blue:#4e7091;
+  --rdw-sys-green:#4e7965;
+  --rdw-sys-orange:#967249;
+  --rdw-sys-red:#aa5a5a;
+  --rdw-sys-gray:#74808b;
 
-  /* —— 表面与材质 —— */
-  --rdw-organic-bg:#f2f2f7;              /* 系统 groupBackground */
-  --rdw-organic-surface:#ffffff;         /* 内容面 */
+  /* —— neutral, opaque surfaces —— */
+  --rdw-organic-bg:#f3f5f7;
+  --rdw-organic-surface:#ffffff;
   --rdw-organic-raised:#ffffff;
   --rdw-organic-input:#ffffff;
-  --rdw-organic-hover:rgba(120,120,128,.08);
-  --rdw-organic-strip:rgba(250,250,252,.78);
-  --rdw-glass:rgba(246,246,248,.82);     /* 侧栏 vibrancy */
-  --rdw-glass-strong:rgba(255,255,255,.86);
+  --rdw-organic-hover:rgba(37,51,66,.055);
+  --rdw-organic-strip:#f8f9fb;
+  --rdw-glass:#f8f9fb;
+  --rdw-glass-strong:#ffffff;
 
-  /* —— 文字（Apple label 层级）—— */
-  --rdw-organic-ink:#1d1d1f;
-  --rdw-organic-ink-2:rgba(60,60,67,.72);
-  --rdw-organic-ink-3:rgba(60,60,67,.50);
-  --rdw-organic-ink-4:rgba(60,60,67,.32);
+  /* —— legible text hierarchy —— */
+  --rdw-organic-ink:#1e2933;
+  --rdw-organic-ink-2:rgba(30,41,51,.78);
+  --rdw-organic-ink-3:rgba(30,41,51,.58);
+  --rdw-organic-ink-4:rgba(30,41,51,.40);
 
-  /* —— 填充与分隔 —— */
-  --rdw-fill-quat:rgba(120,120,128,.08);
-  --rdw-fill-tert:rgba(120,120,128,.12);
-  --rdw-fill-sec:rgba(120,120,128,.16);
+  /* —— quiet neutral fills —— */
+  --rdw-fill-quat:rgba(37,51,66,.035);
+  --rdw-fill-tert:rgba(37,51,66,.065);
+  --rdw-fill-sec:rgba(37,51,66,.10);
 
-  /* —— 语义色别名（旧令牌名保持不变，值切到系统色，避免改所有组件）—— */
+  /* —— semantic aliases retained for existing components —— */
   --rdw-sage:var(--rdw-sys-blue);
-  --rdw-sage-hover:#0a6fdb;
-  --rdw-sage-tint:#5ac8fa;
+  --rdw-sage-hover:#3e5e7b;
+  --rdw-sage-tint:#9aafc2;
   --rdw-tan:var(--rdw-sys-orange);
-  --rdw-tan-ink:#b25000;
-  --rdw-mist:#f2f2f7;
-  --rdw-teal:#5ac8fa;
-  --rdw-teal-ink:#0071a4;
+  --rdw-tan-ink:#805f3c;
+  --rdw-mist:#eef1f4;
+  --rdw-teal:#648795;
+  --rdw-teal-ink:#42616e;
   --rdw-soil:var(--rdw-sys-blue);
-  --rdw-warm-line:rgba(60,60,67,.10);
-  --rdw-warm-line-2:rgba(60,60,67,.06);
+  --rdw-warm-line:rgba(30,43,56,.105);
+  --rdw-warm-line-2:rgba(30,43,56,.062);
 
-  /* —— 圆角（Apple 连续曲率观感，非"有机不等角"）—— */
-  --rdw-r-blob:18px;
-  --rdw-r-blob-lg:22px;
-  --rdw-r-pebble:13px;
-  --rdw-r-pebble-sm:7px;
+  /* —— compact corner scale —— */
+  --rdw-r-blob:8px;
+  --rdw-r-blob-lg:10px;
+  --rdw-r-pebble:6px;
+  --rdw-r-pebble-sm:4px;
   --rdw-r-dot:50%;
-  --rdw-r-bubble-ai:13px;
-  --rdw-r-bubble-user:13px;
+  --rdw-r-bubble-ai:6px;
+  --rdw-r-bubble-user:6px;
 
-  /* —— 标题不再用衬线，改用系统 SF Pro 的紧凑字距 —— */
-  --rdw-font-serif:var(--rdw-font);
+  /* —— depth is subtle; alignment and dividers do the work —— */
+  --rdw-shadow-organic-1:0 1px 2px rgba(25,39,53,.035);
+  --rdw-shadow-organic-2:0 4px 12px rgba(25,39,53,.06);
+  --rdw-shadow-organic-3:0 12px 28px rgba(25,39,53,.10);
 
-  /* —— 动效：Apple 的缓动更顺，时长更短 —— */
-  --rdw-ease-organic:cubic-bezier(.32,.72,0,1);
-  --rdw-dur-organic:220ms;
-  --rdw-dur-quick:140ms;
+  /* The center workspace reads first; side panes remain visually quiet. */
+  --rdw-side-surface:#f1f4f6;
+  --rdw-side-line:rgba(30,43,56,.065);
+  --rdw-focus-surface:#ffffff;
+  --rdw-focus-line:rgba(30,43,56,.11);
+  --rdw-focus-shadow:0 1px 3px rgba(25,39,53,.055);
 
-  /* —— 阴影：极轻（Apple 靠材质与边框分层，不用重投影）—— */
-  --rdw-shadow-organic-1:0 1px 2px rgba(0,0,0,.05);
-  --rdw-shadow-organic-2:0 4px 14px rgba(0,0,0,.08);
-  --rdw-shadow-organic-3:0 12px 32px rgba(0,0,0,.14);
+  /* Status colors are reserved for meaning, never used as decoration. */
+  --rdw-st-draft:#74808b;
+  --rdw-st-provisional:#967249;
+  --rdw-st-accepted:#4e7965;
+  --rdw-st-rejected:#aa5a5a;
+  --rdw-st-superseded:#786b8b;
+  --rdw-st-blocked:#a96947;
+  --rdw-st-draft-mute:color-mix(in srgb,var(--rdw-st-draft) 16%,var(--rdw-organic-bg));
+  --rdw-st-provisional-mute:color-mix(in srgb,var(--rdw-st-provisional) 16%,var(--rdw-organic-bg));
+  --rdw-st-accepted-mute:color-mix(in srgb,var(--rdw-st-accepted) 16%,var(--rdw-organic-bg));
+  --rdw-st-rejected-mute:color-mix(in srgb,var(--rdw-st-rejected) 16%,var(--rdw-organic-bg));
+  --rdw-st-superseded-mute:color-mix(in srgb,var(--rdw-st-superseded) 16%,var(--rdw-organic-bg));
+  --rdw-st-blocked-mute:color-mix(in srgb,var(--rdw-st-blocked) 16%,var(--rdw-organic-bg));
 
-  /* ═══ 视觉重心：把注意力交给中栏主会话 ═══
-   * 三栏原先同为纯白 + 同等边框，没有主次，眼睛不知道该看哪里。
-   * 现在分三级：中栏（工作台面）= 纯白 + 稍强投影；
-   * 侧栏（导航 / 产物）= 浅灰面 + 更弱边框 + 无投影。
-   * 侧栏不再像「又一张卡片」，而是托住中栏的底板。 */
-  --rdw-side-surface:color-mix(in srgb,var(--rdw-organic-bg) 68%,var(--rdw-organic-surface));
-  --rdw-side-line:rgba(60,60,67,.042);
-  --rdw-focus-surface:var(--rdw-organic-surface);
-  --rdw-focus-line:rgba(60,60,67,.09);
-  --rdw-focus-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.06);
-
-  /* —— 侧栏状态色：降饱和，别让六种颜色同时抢戏 ——
-   * 侧栏只用「一个小实心点 + 中性文字」，不铺彩色底。
-   * 强色只留给真正需要你处理的地方（中栏警示、右栏待办）。 */
-  --rdw-st-draft-mute:color-mix(in srgb,var(--rdw-st-draft) 55%,var(--rdw-organic-bg));
-  --rdw-st-provisional-mute:color-mix(in srgb,var(--rdw-st-provisional) 52%,var(--rdw-organic-bg));
-  --rdw-st-accepted-mute:color-mix(in srgb,var(--rdw-st-accepted) 52%,var(--rdw-organic-bg));
-  --rdw-st-rejected-mute:color-mix(in srgb,var(--rdw-st-rejected) 52%,var(--rdw-organic-bg));
-  --rdw-st-superseded-mute:color-mix(in srgb,var(--rdw-st-superseded) 52%,var(--rdw-organic-bg));
-  --rdw-st-blocked-mute:color-mix(in srgb,var(--rdw-st-blocked) 52%,var(--rdw-organic-bg));
-
-  /* —— 纹理：Apple 无纸纹，置空 —— */
   --rdw-organic-grain:none;
 }
 
-/* 深色模式全局调优 */
+/* Dark theme: layered graphite surfaces with quiet semantic accents. */
 body[data-ds-dark-theme] .rdw-shell{
-  --rdw-bg:var(--dsw-alias-bg-base,#0b0f19);
-  --rdw-panel:var(--dsw-alias-bg-layer-1,#131b2e);
-  --rdw-panel-2:var(--dsw-alias-bg-layer-2,#17223b);
-  --rdw-panel-3:var(--dsw-alias-bg-layer-3,#1e293b);
-  --rdw-line:var(--dsw-alias-border-l1,rgba(255,255,255,.08));
-  --rdw-line-2:var(--dsw-alias-border-l2,rgba(255,255,255,.12));
-  --rdw-line-3:var(--dsw-alias-border-l3,rgba(255,255,255,.18));
-  --rdw-text:var(--dsw-alias-label-primary,#f8fafc);
-  --rdw-text-2:var(--dsw-alias-label-secondary,#cbd5e1);
-  --rdw-text-3:var(--dsw-alias-label-tertiary,#94a3b8);
-  --rdw-text-4:var(--dsw-alias-label-caption,#64748b);
-  --rdw-st-accepted:#10b981;
-  --rdw-st-provisional:#f59e0b;
-  --rdw-st-rejected:#f43f5e;
-  --rdw-st-superseded:#a78bfa;
-  --rdw-st-blocked:#fb923c;
-  --rdw-shadow-1:0 1px 3px rgba(0,0,0,.4);
-  --rdw-shadow-2:0 6px 18px rgba(0,0,0,.5);
-  --rdw-shadow-3:0 20px 40px rgba(0,0,0,.65);
+  --rdw-bg:#151a1f;
+  --rdw-panel:#1c232a;
+  --rdw-panel-2:#202830;
+  --rdw-panel-3:#252e37;
+  --rdw-sunken:color-mix(in srgb,var(--rdw-text) 5%,var(--rdw-panel));
+  --rdw-sunken-2:color-mix(in srgb,var(--rdw-text) 8%,var(--rdw-panel));
+  --rdw-hover:rgba(222,231,239,.06);
+  --rdw-line:rgba(222,231,239,.085);
+  --rdw-line-2:rgba(222,231,239,.125);
+  --rdw-line-3:rgba(222,231,239,.18);
+  --rdw-text:#edf1f5;
+  --rdw-text-2:#d2dae2;
+  --rdw-text-3:#aab5c0;
+  --rdw-text-4:#83909c;
+  --rdw-on-brand:#ffffff;
+  --rdw-brand:#304b62;
+  --rdw-brand-hover:#3b5b74;
+  --rdw-brand-gradient:none;
+  --rdw-accent:#87a8c4;
+  --rdw-accent-dark:#a0bad0;
+  --rdw-danger:#d47a78;
+  --rdw-warn:#d0a36b;
+  --rdw-ok:#7eb096;
+  --rdw-idle:#8995a1;
+  --rdw-st-draft:#aab5c0;
+  --rdw-st-provisional:#d0a36b;
+  --rdw-st-accepted:#7eb096;
+  --rdw-st-rejected:#d47a78;
+  --rdw-st-superseded:#aa9bc3;
+  --rdw-st-blocked:#cf916b;
+  --rdw-shadow-1:0 1px 2px rgba(0,0,0,.18);
+  --rdw-shadow-2:0 4px 12px rgba(0,0,0,.24);
+  --rdw-shadow-3:0 12px 28px rgba(0,0,0,.32);
 
-  /* —— Apple 深色语义色 —— */
-  --rdw-sys-blue:#0a84ff;
-  --rdw-sys-green:#30d158;
-  --rdw-sys-orange:#ff9f0a;
-  --rdw-sys-red:#ff453a;
-  --rdw-sys-gray:#98989d;
+  --rdw-sys-blue:#87a8c4;
+  --rdw-sys-green:#7eb096;
+  --rdw-sys-orange:#d0a36b;
+  --rdw-sys-red:#d47a78;
+  --rdw-sys-gray:#aab5c0;
 
-  /* —— 表面与材质（深）—— */
-  --rdw-organic-bg:#000000;
-  --rdw-organic-surface:#1c1c1e;
-  --rdw-organic-raised:#2c2c2e;
-  --rdw-organic-input:#1c1c1e;
-  --rdw-organic-hover:rgba(120,120,128,.18);
-  --rdw-organic-strip:rgba(28,28,30,.80);
-  --rdw-glass:rgba(30,30,32,.82);
-  --rdw-glass-strong:rgba(44,44,46,.92);
+  --rdw-organic-bg:#151a1f;
+  --rdw-organic-surface:#1c232a;
+  --rdw-organic-raised:#242d36;
+  --rdw-organic-input:#1c232a;
+  --rdw-organic-hover:rgba(222,231,239,.06);
+  --rdw-organic-strip:#181f26;
+  --rdw-glass:#181f26;
+  --rdw-glass-strong:#1c232a;
 
-  /* —— 文字（深）—— */
-  --rdw-organic-ink:#f5f5f7;
-  --rdw-organic-ink-2:rgba(235,235,245,.72);
-  --rdw-organic-ink-3:rgba(235,235,245,.50);
-  --rdw-organic-ink-4:rgba(235,235,245,.30);
+  --rdw-organic-ink:#edf1f5;
+  --rdw-organic-ink-2:rgba(225,232,239,.80);
+  --rdw-organic-ink-3:rgba(205,215,225,.62);
+  --rdw-organic-ink-4:rgba(190,202,214,.44);
 
-  /* —— 填充与分隔（深）—— */
-  --rdw-fill-quat:rgba(120,120,128,.18);
-  --rdw-fill-tert:rgba(120,120,128,.26);
-  --rdw-fill-sec:rgba(120,120,128,.34);
+  --rdw-fill-quat:rgba(222,231,239,.04);
+  --rdw-fill-tert:rgba(222,231,239,.075);
+  --rdw-fill-sec:rgba(222,231,239,.12);
 
-  /* —— 语义别名 —— */
   --rdw-sage:var(--rdw-sys-blue);
-  --rdw-sage-hover:#409cff;
-  --rdw-sage-tint:#64d2ff;
+  --rdw-sage-hover:#a0bad0;
+  --rdw-sage-tint:#93acc2;
   --rdw-tan:var(--rdw-sys-orange);
-  --rdw-tan-ink:#ffb340;
-  --rdw-mist:#2c2c2e;
-  --rdw-teal:#64d2ff;
-  --rdw-teal-ink:#9ee7ff;
+  --rdw-tan-ink:#dfbd91;
+  --rdw-mist:#252e37;
+  --rdw-teal:#88a9b4;
+  --rdw-teal-ink:#abc4cc;
   --rdw-soil:var(--rdw-sys-blue);
-  --rdw-warm-line:rgba(84,84,88,.48);
-  --rdw-warm-line-2:rgba(84,84,88,.32);
-  --rdw-shadow-organic-1:0 1px 2px rgba(0,0,0,.40);
-  --rdw-shadow-organic-2:0 4px 14px rgba(0,0,0,.50);
-  --rdw-shadow-organic-3:0 12px 32px rgba(0,0,0,.60);
+  --rdw-warm-line:rgba(222,231,239,.13);
+  --rdw-warm-line-2:rgba(222,231,239,.075);
 
-  /* —— 视觉重心（深色）：侧栏更暗、中栏更亮 ——
-   * 深色下不能靠「白得更白」制造对比，改为侧栏沉到 #141416、
-   * 中栏提到 #1c1c1e 之上，靠明度阶梯而不是描边。 */
-  --rdw-side-surface:#141416;
-  --rdw-side-line:rgba(255,255,255,.035);
-  --rdw-focus-surface:#1c1c1e;
-  --rdw-focus-line:rgba(255,255,255,.10);
-  --rdw-focus-shadow:0 1px 2px rgba(0,0,0,.45),0 8px 24px rgba(0,0,0,.42);
-  --rdw-st-draft-mute:color-mix(in srgb,var(--rdw-st-draft) 60%,#141416);
-  --rdw-st-provisional-mute:color-mix(in srgb,var(--rdw-st-provisional) 58%,#141416);
-  --rdw-st-accepted-mute:color-mix(in srgb,var(--rdw-st-accepted) 58%,#141416);
-  --rdw-st-rejected-mute:color-mix(in srgb,var(--rdw-st-rejected) 58%,#141416);
-  --rdw-st-superseded-mute:color-mix(in srgb,var(--rdw-st-superseded) 58%,#141416);
-  --rdw-st-blocked-mute:color-mix(in srgb,var(--rdw-st-blocked) 58%,#141416);
+  --rdw-r-blob:8px;
+  --rdw-r-blob-lg:10px;
+  --rdw-r-pebble:6px;
+  --rdw-r-pebble-sm:4px;
+  --rdw-r-bubble-ai:6px;
+  --rdw-r-bubble-user:6px;
 
+  --rdw-shadow-organic-1:0 1px 2px rgba(0,0,0,.18);
+  --rdw-shadow-organic-2:0 4px 12px rgba(0,0,0,.24);
+  --rdw-shadow-organic-3:0 12px 28px rgba(0,0,0,.32);
+
+  --rdw-side-surface:#181f26;
+  --rdw-side-line:rgba(222,231,239,.07);
+  --rdw-focus-surface:#1c232a;
+  --rdw-focus-line:rgba(222,231,239,.12);
+  --rdw-focus-shadow:0 1px 3px rgba(0,0,0,.20);
+  --rdw-st-draft-mute:color-mix(in srgb,var(--rdw-st-draft) 18%,var(--rdw-side-surface));
+  --rdw-st-provisional-mute:color-mix(in srgb,var(--rdw-st-provisional) 18%,var(--rdw-side-surface));
+  --rdw-st-accepted-mute:color-mix(in srgb,var(--rdw-st-accepted) 18%,var(--rdw-side-surface));
+  --rdw-st-rejected-mute:color-mix(in srgb,var(--rdw-st-rejected) 18%,var(--rdw-side-surface));
+  --rdw-st-superseded-mute:color-mix(in srgb,var(--rdw-st-superseded) 18%,var(--rdw-side-surface));
+  --rdw-st-blocked-mute:color-mix(in srgb,var(--rdw-st-blocked) 18%,var(--rdw-side-surface));
   --rdw-organic-grain:none;
 }
 `
@@ -382,14 +345,15 @@ export function toneBadgeStyle(tone) {
     gap: 5,
     height: 21,
     padding: '0 8px',
-    borderRadius: 'var(--rdw-r-pill)',
+    borderRadius: 'var(--rdw-r-pebble-sm)',
     border: '1px solid color-mix(in srgb,' + theme.color + ' 26%,transparent)',
     background: theme.bg,
     color: theme.color,
     fontSize: 11,
     fontWeight: 600,
     lineHeight: '18px',
-    whiteSpace: 'nowrap',
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
   }
 }
 
@@ -503,39 +467,39 @@ export const RDW_SKELETON_CSS = `
 export const RDW_THEME_PRESETS = [
   {
     id: 'apple',
-    name: '系统原生',
-    hint: 'macOS 系统色，蓝为主、橙为辅（默认）',
-    swatch: ['#007aff', '#ff9500', '#f2f2f7'],
+    name: '简约蓝灰',
+    hint: '中性灰白底色与克制蓝色强调（默认）',
+    swatch: ['#4e7091', '#967249', '#f3f5f7'],
   },
   {
     id: 'sage',
     name: '鼠尾草',
     hint: '低饱和绿灰，长时间阅读最省眼',
-    swatch: ['#6b8f71', '#c9a227', '#f4f5f1'],
+    swatch: ['#66826b', '#967249', '#f3f5f7'],
   },
   {
     id: 'ink',
     name: '墨蓝学术',
-    hint: '深墨蓝 + 砖红，期刊排版的克制感',
-    swatch: ['#2f4b7c', '#b5643a', '#f5f6f8'],
+    hint: '低饱和石板蓝，适合长时间阅读',
+    swatch: ['#506987', '#967249', '#f3f5f7'],
   },
   {
     id: 'plum',
     name: '梅子暮色',
-    hint: '紫灰调，适合夜间写作',
-    swatch: ['#7c5cbf', '#c76b8a', '#f6f4f8'],
+    hint: '柔和紫灰强调，保持中性工作台表面',
+    swatch: ['#7c6b88', '#967249', '#f3f5f7'],
   },
   {
     id: 'sand',
     name: '沙岩暖调',
-    hint: '暖沙与陶土，纸质手稿观感',
-    swatch: ['#a8752f', '#7f8f5e', '#f7f4ee'],
+    hint: '克制的暖灰强调与中性表面',
+    swatch: ['#937858', '#66826b', '#f3f5f7'],
   },
   {
     id: 'slate',
     name: '冷岩灰',
-    hint: '中性灰蓝，最克制的无彩选项',
-    swatch: ['#4a5568', '#8b7355', '#f1f3f5'],
+    hint: '中性石板灰蓝，弱化色彩干扰',
+    swatch: ['#65798c', '#967249', '#f3f5f7'],
   },
 ]
 
@@ -698,5 +662,51 @@ body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="slate"]{
   --rdw-warm-line:rgba(170,180,195,.14);--rdw-warm-line-2:rgba(170,180,195,.09);
   --rdw-accent:#8593a8;--rdw-bg:#0e1116;--rdw-panel:#161a20;--rdw-panel-2:#1b1f26;--rdw-panel-3:#20252c;
   --rdw-text:#e9edf2;--rdw-text-2:#c0c9d4;--rdw-text-3:#939dab;--rdw-text-4:#6d7683;
+  --rdw-line:rgba(35,44,54,.08);--rdw-line-2:rgba(35,44,54,.13);--rdw-line-3:rgba(35,44,54,.20);
 }
+
+/* Shared neutral surfaces keep every preset in the same visual system. */
+.rdw-shell[data-rdw-theme]{
+  --rdw-bg:#f3f5f7;--rdw-panel:#ffffff;--rdw-panel-2:#f8f9fb;--rdw-panel-3:#eef1f4;
+  --rdw-text:#1e2933;--rdw-text-2:#4b5865;--rdw-text-3:#667380;--rdw-text-4:#87929d;
+  --rdw-line:rgba(30,43,56,.075);--rdw-line-2:rgba(30,43,56,.11);--rdw-line-3:rgba(30,43,56,.17);
+  --rdw-organic-bg:#f3f5f7;--rdw-organic-surface:#ffffff;--rdw-organic-raised:#ffffff;--rdw-organic-input:#ffffff;
+  --rdw-organic-hover:rgba(37,51,66,.055);--rdw-organic-strip:#f8f9fb;--rdw-glass:#f8f9fb;--rdw-glass-strong:#ffffff;
+  --rdw-organic-ink:#1e2933;--rdw-organic-ink-2:rgba(30,41,51,.78);--rdw-organic-ink-3:rgba(30,41,51,.58);--rdw-organic-ink-4:rgba(30,41,51,.40);
+  --rdw-fill-quat:rgba(37,51,66,.035);--rdw-fill-tert:rgba(37,51,66,.065);--rdw-fill-sec:rgba(37,51,66,.10);
+  --rdw-warm-line:rgba(30,43,56,.105);--rdw-warm-line-2:rgba(30,43,56,.062);
+  --rdw-side-surface:#f1f4f6;--rdw-side-line:rgba(30,43,56,.065);--rdw-focus-surface:#ffffff;--rdw-focus-line:rgba(30,43,56,.11);
+  --rdw-focus-shadow:0 1px 3px rgba(25,39,53,.055);
+  --rdw-sys-green:#4e7965;--rdw-sys-orange:#967249;--rdw-sys-red:#aa5a5a;--rdw-sys-gray:#74808b;
+  --rdw-tan:#967249;--rdw-tan-ink:#805f3c;--rdw-teal:#648795;--rdw-teal-ink:#42616e;
+  --rdw-st-draft:#74808b;--rdw-st-provisional:#967249;--rdw-st-accepted:#4e7965;--rdw-st-rejected:#aa5a5a;--rdw-st-superseded:#786b8b;--rdw-st-blocked:#a96947;
+  --rdw-organic-grain:none;
+}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme]{
+  --rdw-bg:#151a1f;--rdw-panel:#1c232a;--rdw-panel-2:#202830;--rdw-panel-3:#252e37;
+  --rdw-text:#edf1f5;--rdw-text-2:#d2dae2;--rdw-text-3:#aab5c0;--rdw-text-4:#83909c;
+  --rdw-line:rgba(222,231,239,.085);--rdw-line-2:rgba(222,231,239,.125);--rdw-line-3:rgba(222,231,239,.18);
+  --rdw-organic-bg:#151a1f;--rdw-organic-surface:#1c232a;--rdw-organic-raised:#242d36;--rdw-organic-input:#1c232a;
+  --rdw-organic-hover:rgba(222,231,239,.06);--rdw-organic-strip:#181f26;--rdw-glass:#181f26;--rdw-glass-strong:#1c232a;
+  --rdw-organic-ink:#edf1f5;--rdw-organic-ink-2:rgba(225,232,239,.80);--rdw-organic-ink-3:rgba(205,215,225,.62);--rdw-organic-ink-4:rgba(190,202,214,.44);
+  --rdw-fill-quat:rgba(222,231,239,.04);--rdw-fill-tert:rgba(222,231,239,.075);--rdw-fill-sec:rgba(222,231,239,.12);
+  --rdw-warm-line:rgba(222,231,239,.13);--rdw-warm-line-2:rgba(222,231,239,.075);
+  --rdw-side-surface:#181f26;--rdw-side-line:rgba(222,231,239,.07);--rdw-focus-surface:#1c232a;--rdw-focus-line:rgba(222,231,239,.12);
+  --rdw-focus-shadow:0 1px 3px rgba(0,0,0,.20);
+  --rdw-sys-green:#7eb096;--rdw-sys-orange:#d0a36b;--rdw-sys-red:#d47a78;--rdw-sys-gray:#aab5c0;
+  --rdw-tan:#d0a36b;--rdw-tan-ink:#dfbd91;--rdw-teal:#88a9b4;--rdw-teal-ink:#abc4cc;
+  --rdw-st-draft:#aab5c0;--rdw-st-provisional:#d0a36b;--rdw-st-accepted:#7eb096;--rdw-st-rejected:#d47a78;--rdw-st-superseded:#aa9bc3;--rdw-st-blocked:#cf916b;
+}
+.rdw-shell[data-rdw-theme="apple"]{--rdw-sys-blue:#4e7091;--rdw-sage:#4e7091;--rdw-sage-hover:#3e5e7b;--rdw-sage-tint:#9aafc2;--rdw-accent:#4e7091;--rdw-accent-dark:#3e5e7b}
+.rdw-shell[data-rdw-theme="sage"]{--rdw-sys-blue:#66826b;--rdw-sage:#66826b;--rdw-sage-hover:#526b56;--rdw-sage-tint:#a0b4a3;--rdw-accent:#66826b;--rdw-accent-dark:#526b56}
+.rdw-shell[data-rdw-theme="ink"]{--rdw-sys-blue:#506987;--rdw-sage:#506987;--rdw-sage-hover:#3f556d;--rdw-sage-tint:#9baebf;--rdw-accent:#506987;--rdw-accent-dark:#3f556d}
+.rdw-shell[data-rdw-theme="plum"]{--rdw-sys-blue:#7c6b88;--rdw-sage:#7c6b88;--rdw-sage-hover:#66566f;--rdw-sage-tint:#b0a2b9;--rdw-accent:#7c6b88;--rdw-accent-dark:#66566f}
+.rdw-shell[data-rdw-theme="sand"]{--rdw-sys-blue:#937858;--rdw-sage:#937858;--rdw-sage-hover:#796344;--rdw-sage-tint:#bdae9b;--rdw-accent:#937858;--rdw-accent-dark:#796344}
+.rdw-shell[data-rdw-theme="slate"]{--rdw-sys-blue:#65798c;--rdw-sage:#65798c;--rdw-sage-hover:#506475;--rdw-sage-tint:#a8b4c0;--rdw-accent:#65798c;--rdw-accent-dark:#506475}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="apple"]{--rdw-sys-blue:#54738c;--rdw-sage:#54738c;--rdw-sage-hover:#66849c;--rdw-sage-tint:#9aafc2;--rdw-accent:#54738c;--rdw-accent-dark:#66849c}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="sage"]{--rdw-sys-blue:#5c795f;--rdw-sage:#5c795f;--rdw-sage-hover:#6e896f;--rdw-sage-tint:#a0b4a3;--rdw-accent:#5c795f;--rdw-accent-dark:#6e896f}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="ink"]{--rdw-sys-blue:#4f6882;--rdw-sage:#4f6882;--rdw-sage-hover:#617b94;--rdw-sage-tint:#9baebf;--rdw-accent:#4f6882;--rdw-accent-dark:#617b94}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="plum"]{--rdw-sys-blue:#6e5f79;--rdw-sage:#6e5f79;--rdw-sage-hover:#81718d;--rdw-sage-tint:#b0a2b9;--rdw-accent:#6e5f79;--rdw-accent-dark:#81718d}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="sand"]{--rdw-sys-blue:#806a4e;--rdw-sage:#806a4e;--rdw-sage-hover:#927b5e;--rdw-sage-tint:#bdae9b;--rdw-accent:#806a4e;--rdw-accent-dark:#927b5e}
+body[data-ds-dark-theme] .rdw-shell[data-rdw-theme="slate"]{--rdw-sys-blue:#566a7d;--rdw-sage:#566a7d;--rdw-sage-hover:#687c90;--rdw-sage-tint:#a8b4c0;--rdw-accent:#566a7d;--rdw-accent-dark:#687c90}
 `

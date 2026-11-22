@@ -117,7 +117,6 @@ export const MANIFEST_HEADER = Object.freeze(['文件', 'SHA-256', '说明']);
  */
 export const ID_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_])?$/;
 /** module/branch 显示名长度上限（按 Unicode 码点计）。 */
-export const NAME_MAX_CHARS = 80;
 /** 目录追加 slug 规则（空串表示不追加；`<id>` 或 `<id>-<slug>`）。 */
 export const DIR_SLUG_RE = /^[A-Za-z0-9._-]{0,40}$/;
 /** handoff 文件名 label（`--slug`）规则：字母/数字/`._-`。 */
@@ -537,7 +536,7 @@ export function parseFrontmatter(text) {
     }
     const colon = line.indexOf(':');
     if (colon === -1) {
-      throw invalid(ERR.E002, `frontmatter 行无法解析（缺少冒号）：${line.trim().slice(0, 100)}`);
+      throw invalid(ERR.E002, `frontmatter 行无法解析（缺少冒号）：${line.trim()}`);
     }
     const key = line.slice(0, colon).trim();
     if (key === '') throw invalid(ERR.E002, 'frontmatter 存在空 key');
@@ -1918,8 +1917,6 @@ export function verifyProject(root) {
       }
       if (typeof mod.name !== 'string' || mod.name.trim() === '') {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `模块 ${mod.id} 的 name 非法`);
-      } else if (Array.from(mod.name).length > NAME_MAX_CHARS) {
-        add(ERR.E012, controlRel('PROJECT_STATE.json'), `模块 ${mod.id} 的 name 超过 ${NAME_MAX_CHARS} 字`);
       }
       if (!isDateStr(mod.created_at)) {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `模块 ${mod.id} 的 created_at 非法`);
@@ -1970,8 +1967,6 @@ export function verifyProject(root) {
       }
       if (typeof branch.name !== 'string' || branch.name.trim() === '') {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `分支 ${branch.id} 的 name 非法`);
-      } else if (Array.from(branch.name).length > NAME_MAX_CHARS) {
-        add(ERR.E012, controlRel('PROJECT_STATE.json'), `分支 ${branch.id} 的 name 超过 ${NAME_MAX_CHARS} 字`);
       }
       if (branch.mode !== undefined && !BRANCH_MODES.includes(branch.mode)) {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `分支 ${branch.id} 的 mode 非法：${JSON.stringify(branch.mode)}`);
@@ -2501,14 +2496,10 @@ function assertNodeId(id, label) {
   }
 }
 
-/** 校验显示名：任意语言，按 Unicode 码点计 ≤80。 */
+/** 校验显示名：任意语言，去空白后必须非空。 */
 function assertDisplayName(name, label) {
   const value = String(name ?? '').trim();
-  const length = Array.from(value).length;
-  if (length === 0) throw usageError(`${label} name 不能为空`);
-  if (length > NAME_MAX_CHARS) {
-    throw usageError(`${label} name 不能超过 ${NAME_MAX_CHARS} 字（当前 ${length}）`);
-  }
+  if (value.length === 0) throw usageError(`${label} name 不能为空`);
   return value;
 }
 
@@ -3536,12 +3527,6 @@ export function cmdAccept(args, ctx) {
 // ---------------------------------------------------------------------------
 
 /** 按 Unicode 码点截断，避免切坏中文。 */
-function truncateChars(value, max) {
-  const text = String(value ?? '');
-  const chars = Array.from(text);
-  return chars.length <= max ? text : chars.slice(0, max).join('');
-}
-
 function splitTrimmedLines(value) {
   return String(value ?? '')
     .replace(/\r\n/g, '\n')
@@ -3582,9 +3567,9 @@ function readHandoffSnapshot(root, rel) {
   }
 }
 
-/** question = 第 1 节首行（≤200 字）。 */
-function questionFromSections(sections, max = 200) {
-  return truncateChars(firstLineOf(sectionPlainText(sections, 1)), max);
+/** question = 完整的第 1 节首行。 */
+function questionFromSections(sections) {
+  return firstLineOf(sectionPlainText(sections, 1));
 }
 
 function sortByModuleStreamVersion(a, b) {
@@ -3649,9 +3634,9 @@ export function cmdResults(args, ctx) {
       stream,
       version,
       title: branchTitle,
-      question: questionFromSections(sections, 200),
-      keyResults: truncateChars(sectionPlainText(sections, 4), 2000),
-      limitations: truncateChars(sectionPlainText(sections, 6), 1000),
+      question: questionFromSections(sections),
+      keyResults: sectionPlainText(sections, 4),
+      limitations: sectionPlainText(sections, 6),
       files: snapshot ? snapshot.files : [],
       path: entry.path,
       decidedAt:
@@ -3676,7 +3661,7 @@ export function cmdResults(args, ctx) {
         version: Number.isFinite(Number(entry.version))
           ? Number(entry.version)
           : (snapshot && snapshot.meta.version) ?? null,
-        question: snapshot ? questionFromSections(snapshot.sections, 200) : '',
+        question: snapshot ? questionFromSections(snapshot.sections) : '',
       };
     })
     .sort(sortByModuleStreamVersion);
@@ -3740,15 +3725,12 @@ export function cmdResults(args, ctx) {
       const summary =
         firstLineOf(result.question) || firstLineOf(result.keyResults) || '（无摘要）';
       lines.push(
-        `  [${result.stream} v${result.version}]${result.is_stale ? ' [STALE]' : ''} ${truncateChars(summary, 120)}`,
+        `  [${result.stream} v${result.version}]${result.is_stale ? ' [STALE]' : ''} ${summary}`,
       );
     }
     for (const item of group.pending) {
       lines.push(
-        `  待确认 [${item.stream} v${item.version}] ${truncateChars(
-          firstLineOf(item.question) || '（未填写）',
-          120,
-        )}`,
+        `  待确认 [${item.stream} v${item.version}] ${firstLineOf(item.question) || '（未填写）'}`,
       );
     }
   }
@@ -3841,7 +3823,7 @@ export function cmdAuto(args, ctx) {
       : `自动通过 ${accepted.length} 条；跳过 ${skipped.length} 条`,
   ];
   for (const item of skipped) {
-    lines.push(`  跳过 ${item.path}：${item.code} ${truncateChars(firstLine(item.message), 160)}`);
+    lines.push(`  跳过 ${item.path}：${item.code} ${firstLine(item.message)}`);
   }
   return { json: payload, human: lines.join('\n') };
 }
@@ -3864,7 +3846,7 @@ function handoffCompareSnapshot(root, arg, ctx) {
     stream: rec.meta.stream,
     version: rec.meta.version,
     status: rec.meta.status,
-    question: truncateChars(firstLineOf(sectionPlainText(sections, 1)), 300),
+    question: firstLineOf(sectionPlainText(sections, 1)),
     keyResults: sectionPlainText(sections, 4),
     limitations: sectionPlainText(sections, 6),
     decisionQuestions: sectionPlainText(sections, 7),
@@ -3896,16 +3878,16 @@ export function cmdCompare(args, ctx) {
     `右：${right.path}（${right.status}）`,
     '',
     '## 关键结果',
-    `左：${truncateChars(firstLineOf(left.keyResults) || '（空）', 180)}`,
-    `右：${truncateChars(firstLineOf(right.keyResults) || '（空）', 180)}`,
+    `左：${firstLineOf(left.keyResults) || '（空）'}`,
+    `右：${firstLineOf(right.keyResults) || '（空）'}`,
     '',
     '## 限制',
-    `左：${truncateChars(firstLineOf(left.limitations) || '（空）', 180)}`,
-    `右：${truncateChars(firstLineOf(right.limitations) || '（空）', 180)}`,
+    `左：${firstLineOf(left.limitations) || '（空）'}`,
+    `右：${firstLineOf(right.limitations) || '（空）'}`,
     '',
     '## 待决定',
-    `左：${truncateChars(firstLineOf(left.decisionQuestions) || '（空）', 180)}`,
-    `右：${truncateChars(firstLineOf(right.decisionQuestions) || '（空）', 180)}`,
+    `左：${firstLineOf(left.decisionQuestions) || '（空）'}`,
+    `右：${firstLineOf(right.decisionQuestions) || '（空）'}`,
     '',
     '## 产物',
     `仅左：${diff.filesOnlyLeft.length ? diff.filesOnlyLeft.join(', ') : '无'}`,
@@ -5476,8 +5458,7 @@ export function refDedupeKey(text) {
   return `txt:${t
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, ' ')
-    .trim()
-    .slice(0, 160)}`;
+    .trim()}`;
 }
 
 /** 某主支的参考文献：优先 spine/stages/<id>/REFERENCES.md，其次成稿 §7。 */
@@ -5873,7 +5854,7 @@ function inlineFirst(text) {
   for (const raw of String(text ?? '').split('\n')) {
     const line = raw.replace(/\r$/, '').trim().replace(/^[-*]\s*/, '');
     if (line === '' || /^#{1,6}\s/.test(line)) continue;
-    return truncateChars(line, 240);
+    return line;
   }
   return '';
 }
@@ -6452,7 +6433,7 @@ export function cmdSpineShow(args, ctx) {
             sections: SPINE_SECTIONS.map(({ n, title }) => ({
               n,
               title,
-              preview: truncateChars(inlineFirst(spineSectionText(draft.sections, n)), 160),
+              preview: inlineFirst(spineSectionText(draft.sections, n)),
             })),
             section_issues: draft.sectionIssues,
           }
@@ -9587,33 +9568,28 @@ export function runSelftest(io = {}) {
       assertEqual(afterJson.stats_language, 'R', '受管键正常写入');
     });
 
-    scenario(42, '回归⑥⑦与模板：r-scaffold 在项目内副本也命中正式模板', () => {
+    scenario(42, '回归⑥⑦与模板：r-scaffold 使用项目副本或内置模板', () => {
       const projectSpine = path.join(base, 'spine-init');
-      // init 应已把 templates/analysis 复制到项目根
-      assert(exists(projectSpine, 'templates/analysis/run-all.R'), 'init 复制了 templates/analysis');
-      // 用项目内副本跑 r-scaffold，产物必须与仓库模板字节一致
       const innerDag = path.join(projectSpine, 'control/dag.mjs');
-      const targetModuleDir = path.join(projectSpine, 'modules/lit/analysis-inner');
-      fs.rmSync(targetModuleDir, { recursive: true, force: true });
+      const repoTemplate = path.join(path.dirname(SCRIPT_FILE), '..', 'templates', 'analysis');
+      const hasFormalTemplate = isDir(repoTemplate);
+      if (hasFormalTemplate) {
+        assert(exists(projectSpine, 'templates/analysis/run-all.R'), 'init 复制了 templates/analysis');
+      }
       const res = run(projectSpine, [
-        'r-scaffold',
-        '--root',
-        '.',
-        '--module',
-        'lit',
-        '--force',
-        '--template',
-        path.join(projectSpine, 'templates/analysis'),
-        '--json',
+        'r-scaffold', '--root', '.', '--module', 'lit', '--force', '--json',
       ]);
       assertEqual(res.code, 0, `项目内 r-scaffold 退出码 0：${res.err}`);
-      const repoRunAll = path.join(path.dirname(SCRIPT_FILE), '..', 'templates', 'analysis', 'run-all.R');
-      if (isFile(repoRunAll)) {
+      const generated = path.join(projectSpine, 'modules/lit/analysis/run-all.R');
+      assert(isFile(generated), 'r-scaffold 生成 run-all.R');
+      if (hasFormalTemplate) {
         assertEqual(
-          sha256File(path.join(projectSpine, 'modules/lit/analysis/run-all.R')),
-          sha256File(repoRunAll),
+          sha256File(generated),
+          sha256File(path.join(repoTemplate, 'run-all.R')),
           '项目内副本生成的 run-all.R 与仓库模板字节一致',
         );
+      } else {
+        assert(/r-scaffold 生成|Rscript analysis\/run-all\.R/u.test(fs.readFileSync(generated, 'utf8')), '缺正式模板时生成内置回退脚手架');
       }
       assert(isFile(innerDag), '项目内 control/dag.mjs 存在');
     });

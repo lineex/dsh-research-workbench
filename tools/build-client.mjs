@@ -4,7 +4,7 @@
  *
  * 把 src/ 下的模块化源码按依赖顺序拼装成生产客户端 bundle lib/client.js，
  * 采用 DSH 客户端的惰性工厂格式：
- *   window.__ModuleLoader__.load({ id: 'dsh-research-dag-workbench', factory(require) { ... } })
+ *   window.__ModuleLoader__.load({ id: 'dsh-research-workbench', factory(require) { ... } })
  *
  * 构建是幂等的：同一份源码产生完全相同的字节。
  * 运行：node tools/build-client.mjs

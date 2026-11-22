@@ -1,7 +1,7 @@
 /**
  * 研究项目 DAG 工作台 — 宿主 HTTP API 客户端。
  *
- * 全部请求走宿主前缀路由 `/research-dag-workbench`（见 CONTRACT 第 2 节）。
+ * 全部请求走宿主主路由 `/research-workbench`（兼容 `/research-dag-workbench`）。
  * 本模块只做 fetch + JSON 解析，不实现任何业务规则；错误统一转成 `{ok:false,...}`。
  */
 import { ROUTE } from './constants.js'
@@ -220,6 +220,42 @@ export async function fetchHandoff(project, path) {
   const relative = typeof path === 'string' ? path : ''
   const query = `?project=${encodeURIComponent(target)}&path=${encodeURIComponent(relative)}`
   return requestJson(`${ROUTE}/handoff${query}`)
+}
+
+/** POST /mainline-auto —— 按研究目标规划并创建主线，返回可轮询的 run。 */
+export async function postMainlineAuto(body) {
+  const payload = body && typeof body === 'object' ? body : {}
+  return requestJson(`${ROUTE}/mainline-auto`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+/**
+ * POST /mainline-plan —— 研究类型分析 + 可讨论的主线草案。
+ * 只生成方案，不写项目；body: { project, feedback?, previous? }
+ */
+export async function postMainlinePlan(body) {
+  const payload = body && typeof body === 'object' ? body : {}
+  return requestJson(`${ROUTE}/mainline-plan`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+/**
+ * POST /mainline-create —— 按用户已确认的最终方案落盘，返回可轮询的 run。
+ * body: { project, confirmed: true, plan: { profile, modules } }
+ */
+export async function postMainlineCreate(body) {
+  const payload = body && typeof body === 'object' ? body : {}
+  return requestJson(`${ROUTE}/mainline-create`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 /** GET /run?id=... —— 单条 run 记录。 */

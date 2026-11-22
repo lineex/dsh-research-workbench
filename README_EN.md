@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="https://img.shields.io/badge/version-3.10.0-blue.svg" alt="Version 3.10.0" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-3.11.7-blue.svg" alt="Version 3.11.7" /></a>
   <a href="https://github.com/lineex/dsh-research-workbench"><img src="https://img.shields.io/badge/DeepSeek%20Harness-Official%20Plugin-green.svg" alt="DSH Plugin" /></a>
   <a href="CONTRACT.md"><img src="https://img.shields.io/badge/protocol-research--dag%20v1.3-orange.svg" alt="Protocol" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
@@ -78,9 +78,12 @@ Every agent operates within an immutable four-tier inheritance snapshot:
 - **Goal-as-Module**: A dedicated "Module 0" for defining research goals.
 - **G-R-E-D-M-O-T-W Framework**: Integrated scaffold for auditing causal hypotheses (Geometric dimension $\to$ Reference frame $\to$ Endpoint dynamics $\to$ Structure $\to$ Default $\to$ Metrics $\to$ Derivatives $\to$ Window).
 
-### 4. Pipeline Scaffolding & PI Control
-- **One-click Pipeline**: Generate standard 5-stage research pipelines instantly.
-- **PI Rights**: Full control to rename, reorder, block/unblock, and prune branches.
+### 4. AI Mainline Planning & PI Control
+- **Native-session discussion**: `[ AI Create ]` opens the DSH native conversation bound to the research goal when available. The assistant receives the project's occupied module and branch IDs (including collapsed modules), discusses the research type and staged plan, and does not create nodes merely by opening the session.
+- **Explicit confirmation gate**: Planning and revisions happen in the native conversation. DAG writes are allowed only after the researcher explicitly confirms the final module/branch list. If the current session has no DAG-tool permission, the assistant must say so and provide commands instead of claiming success. Older hosts retain the read-only plan dialog with its existing confirmation button; cancelling discussion writes nothing.
+- **Unique IDs and retryable failures**: Creation checks the full project state, including collapsed modules and existing branches, and suggests an unused ID. On a disk conflict or failed/uncertain run, the form and specific error remain available; state is refreshed before retry to avoid duplicate writes.
+- **Synchronized, reversible visibility**: Collapsing a module hides its fishbone node and child branches from the graph, branch table, and visible counts together. Restore changes only workbench display metadata; it does not delete DAG files, sessions, or research outputs.
+- **PI rights**: Full control to rename, reorder, block/unblock, and prune branches.
 
 ### 5. Zotero Integration
 - **Local Access**: Seamless interface with Zotero (default port `23119`).

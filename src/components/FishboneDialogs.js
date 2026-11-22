@@ -22,9 +22,11 @@ export function renderModuleDialog(h, props) {
   const isAdd = dialogState.mode === 'add'
   const id = String(dialogState.id || '')
   const name = String(dialogState.name || '')
+  const modules = Array.isArray(options.modules) ? options.modules : []
+  const duplicateId = isAdd && modules.some((module) => module && String(module.id || '').toLowerCase() === id.trim().toLowerCase())
   // 新增时才校验 id；重命名沿用已有 id，只改名字。
   const idOk = !isAdd || isValidNodeId(id.trim())
-  const canSubmit = idOk && (isAdd ? id.trim().length > 0 : true) && name.trim().length > 0 && !busy
+  const canSubmit = idOk && (isAdd ? id.trim().length > 0 && !duplicateId : true) && name.trim().length > 0 && !busy
   const call = (handler, ...args) => {
     if (typeof handler === 'function') handler(...args)
   }
@@ -56,6 +58,9 @@ export function renderModuleDialog(h, props) {
               onInput: (e) => call(options.onField, 'id', e.target.value),
             }),
             h('div', { style: { ...muted, fontSize: 11, marginTop: 3 } }, FREE_ID_HINT || '字母数字与 - _ .，首尾不能是 - 或 .'),
+            duplicateId
+              ? h('div', { style: { ...muted, fontSize: 11, color: 'var(--rdw-danger)', marginTop: 3 } }, '该主支 id 已存在；请使用系统建议的下一个空闲编号')
+              : null,
             id.trim() && !idOk
               ? h('div', { style: { ...muted, fontSize: 11, color: 'var(--rdw-danger)', marginTop: 3 } }, 'id 格式不合法')
               : null,
@@ -102,6 +107,7 @@ export function renderSproutDialog(h, props) {
   if (!dialogState) return null
   const busy = Boolean(options.busy)
   const spine = Array.isArray(options.spine) ? options.spine : []
+  const branches = Array.isArray(options.branches) ? options.branches : []
   const moduleId = String(dialogState.module || '')
   const branchId = String(dialogState.id || '')
   const name = String(dialogState.name || '')
@@ -109,12 +115,13 @@ export function renderSproutDialog(h, props) {
   const mode = String(dialogState.mode || 'standard')
   // v3.2：从哪根分支分出（空 = 从主支分）
   const parentRib = String(dialogState.from || '')
+  const duplicateId = branchId.trim().length > 0 && branches.some((branch) => branch && String(branch.id || '').toLowerCase() === branchId.trim().toLowerCase())
   // 可选父分支：同一主支下的分支
   const parentOptions = (Array.isArray(options.parents) ? options.parents : []).filter(
     (row) => row && row.module === moduleId,
   )
   const idOk = branchId.trim().length === 0 || isValidNodeId(branchId.trim())
-  const canSubmit = Boolean(moduleId) && branchId.trim().length > 0 && idOk && !busy
+  const canSubmit = Boolean(moduleId) && branchId.trim().length > 0 && idOk && !duplicateId && !busy
   const call = (handler, ...args) => {
     if (typeof handler === 'function') handler(...args)
   }
@@ -192,8 +199,8 @@ export function renderSproutDialog(h, props) {
           }),
           h(
             'div',
-            { style: { ...muted, marginTop: 2, color: idOk ? undefined : 'var(--rdw-st-rejected)' } },
-            idOk ? FREE_ID_HINT : '只能字母/数字/点/下划线/连字符，且不能以 . 或 - 结尾',
+            { style: { ...muted, marginTop: 2, color: (!idOk || duplicateId) ? 'var(--rdw-st-rejected)' : undefined } },
+            duplicateId ? '该分支 id 已在项目中使用，请改用新的唯一编号' : (idOk ? FREE_ID_HINT : '只能字母/数字/点/下划线/连字符，且不能以 . 或 - 结尾'),
           ),
         ),
         h(
@@ -369,6 +376,165 @@ export function renderGraftDialog(h, props) {
             },
           },
           busy ? '回连中…' : '确认回连主支',
+        ),
+      ),
+    ),
+  )
+}
+
+/**
+ * v3.11 AI 主线讨论弹窗：先按研究类型生成可讨论方案，用户满意后才创建。
+ *
+ * 只读草案 → 对话修改 → 确认写入。没有确认按钮以外的任何写入口，
+ * 因此「讨论到不满意就关掉」不会在项目里留下任何主支或分支。
+ */
+export function renderMainlinePlanDialog(h, props) {
+  const options = props && typeof props === 'object' ? props : {}
+  const { row, muted, button, primaryButton, textarea, errorBanner, dialog, overlay } = STYLES
+  const plan = options.plan
+  if (!plan) return null
+  const call = (handler, ...args) => {
+    if (typeof handler === 'function') handler(...args)
+  }
+  const phase = String(plan.phase || 'planning')
+  const busy = phase === 'planning' || phase === 'creating'
+  const profile = plan.profile && typeof plan.profile === 'object' ? plan.profile : null
+  const modules = Array.isArray(plan.modules) ? plan.modules : []
+  const messages = Array.isArray(plan.messages) ? plan.messages : []
+  const partial = plan.partial && typeof plan.partial === 'object' ? plan.partial : null
+  const feedback = typeof plan.feedback === 'string' ? plan.feedback : ''
+  const canConfirm = phase === 'ready' && modules.length >= 3 && !busy
+  const statusText = phase === 'planning'
+    ? (plan.feedback ? '正在按你的意见修改方案…' : '正在分析研究类型并起草方案…')
+    : phase === 'creating'
+      ? '正在写入项目，请勿关闭…'
+      : phase === 'failed'
+        ? (partial ? `部分写入完成：${partial.modules} 个主支、${partial.branches} 个初始分支已保留` : '本轮没有生成可用方案')
+        : '确认方案后才会写入项目'
+  const clamp = (lines) => ({ display: '-webkit-box', WebkitLineClamp: lines, WebkitBoxOrient: 'vertical', overflow: 'hidden' })
+  return h(
+    'div',
+    { style: overlay, role: 'presentation' },
+    h(
+      'div',
+      {
+        style: { ...dialog, width: 'min(760px, 96vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column', gap: 8 },
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': 'AI 讨论并确认研究主线',
+      },
+      h(
+        'div',
+        { style: { ...row, gap: 6, alignItems: 'center' } },
+        h('strong', { style: { fontSize: 14 } }, '🧠 AI 主线方案讨论'),
+        plan.revision ? h('span', { style: { ...muted, fontSize: 11 } }, `第 ${plan.revision} 版`) : null,
+        h('span', { style: { flex: '1 1 auto' } }),
+        h('span', { style: { ...muted, fontSize: 11, textAlign: 'right' } }, statusText),
+      ),
+      h(
+        'div',
+        { style: { ...muted, fontSize: 11.5, lineHeight: 1.55 } },
+        'AI 会先判断研究类型，再按该类研究的方法学阶段给出主支草案。你可以在下面继续提意见，满意后再点「确认创建」；不确认不会写入任何主支或分支。',
+      ),
+      plan.error ? h('div', { style: errorBanner }, String(plan.error)) : null,
+      partial
+        ? h(
+            'div',
+            { style: { ...muted, fontSize: 11.5, color: 'var(--rdw-sys-orange)' } },
+            `已写入并保留：${partial.modules} 个主支、${partial.branches} 个初始分支；未创建部分可继续讨论后再试。`,
+          )
+        : null,
+      profile
+        ? h(
+            'div',
+            { style: { padding: '7px 10px', borderRadius: 'var(--rdw-r-pebble)', background: 'var(--rdw-fill-quat)', border: '1px solid var(--rdw-warm-line-2)' } },
+            h('div', { style: { fontSize: 11, fontWeight: 700, color: 'var(--rdw-organic-ink-2)' } }, '研究类型判断'),
+            h('div', { style: { fontSize: 12.5, fontWeight: 600, marginTop: 2 } }, profile.type),
+            profile.rationale
+              ? h('div', { style: { ...muted, fontSize: 11.5, lineHeight: 1.5, marginTop: 2, ...clamp(3) }, title: profile.rationale }, profile.rationale)
+              : null,
+          )
+        : null,
+      modules.length
+        ? h(
+            'div',
+            { style: { overflow: 'auto', maxHeight: '32vh', display: 'flex', flexDirection: 'column', gap: 6, paddingRight: 2 } },
+            ...modules.map((module, index) => h(
+              'div',
+              {
+                key: `ml-${index}`,
+                style: { padding: '6px 9px', borderRadius: 'var(--rdw-r-pebble-sm)', border: '1px solid var(--rdw-warm-line-2)', background: 'var(--rdw-organic-surface)' },
+              },
+              h('div', { style: { ...row, gap: 6, alignItems: 'baseline' } },
+                h('span', { style: { ...muted, fontSize: 11, fontFamily: 'var(--rdw-font-mono)' } }, String(index + 1).padStart(2, '0')),
+                h('strong', { style: { fontSize: 12.5 } }, module.name || '未命名主支')),
+              module.objective
+                ? h('div', { style: { ...muted, fontSize: 11.5, lineHeight: 1.5, marginTop: 2, ...clamp(2) }, title: module.objective }, module.objective)
+                : null,
+              module.branch && module.branch.name
+                ? h('div', { style: { ...muted, fontSize: 11, marginTop: 2 } }, `初始分支：${module.branch.name}`)
+                : null,
+            )),
+          )
+        : null,
+      messages.length || busy
+        ? h(
+            'div',
+            {
+              style: { overflow: 'auto', maxHeight: '20vh', minHeight: 42, padding: '6px 8px', borderRadius: 'var(--rdw-r-pebble-sm)', background: 'var(--rdw-fill-quat)', display: 'flex', flexDirection: 'column', gap: 4 },
+              role: 'log',
+              'aria-label': 'AI 讨论记录',
+            },
+            ...messages.map((message, index) => h(
+              'div',
+              { key: `mc-${index}`, style: { fontSize: 11.5, lineHeight: 1.5, color: message.role === 'user' ? 'var(--rdw-organic-ink)' : 'var(--rdw-organic-ink-2)' } },
+              `${message.role === 'user' ? '你' : 'AI'}：${message.text}`,
+            )),
+            busy
+              ? h('div', { style: { ...muted, fontSize: 11.5, fontStyle: 'italic' } }, phase === 'creating' ? '正在写入…' : 'AI 正在思考…')
+              : null,
+          )
+        : null,
+      h('textarea', {
+        value: feedback,
+        placeholder: '不满意的地方直接说，例如：把「统计分析」拆成主分析和敏感性分析；增加一个数据质量阶段；研究类型应归为系统评价而非队列研究…',
+        style: { ...textarea, minHeight: 58 },
+        disabled: busy,
+        'aria-label': '给 AI 的修改意见',
+        onChange: (event) => call(options.onFeedback, event && event.target ? event.target.value : ''),
+        onKeyDown: (event) => {
+          if (event && (event.ctrlKey || event.metaKey) && event.key === 'Enter' && feedback.trim() && !busy) {
+            if (event.preventDefault) event.preventDefault()
+            call(options.onSend)
+          }
+        },
+      }),
+      h(
+        'div',
+        { style: { ...row, justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' } },
+        h(
+          'div',
+          { style: { ...row, gap: 6 } },
+          h('button', { type: 'button', style: button, disabled: busy || !feedback.trim(), onClick: () => call(options.onSend) }, '发送意见'),
+          h('button', { type: 'button', style: button, disabled: busy, onClick: () => call(options.onReplan) }, '重新生成'),
+        ),
+        h(
+          'div',
+          { style: { ...row, gap: 6 } },
+          h('button', { type: 'button', style: button, disabled: phase === 'creating', onClick: () => call(options.onCancel) }, '取消'),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: canConfirm ? primaryButton : { ...button, opacity: 0.5 },
+              disabled: !canConfirm,
+              title: canConfirm ? '把当前这一版方案写入项目' : '方案可用且不忙时才能创建',
+              onClick: () => {
+                if (canConfirm) call(options.onConfirm)
+              },
+            },
+            phase === 'creating' ? '正在创建…' : `确认创建这 ${modules.length} 个主支`,
+          ),
         ),
       ),
     ),

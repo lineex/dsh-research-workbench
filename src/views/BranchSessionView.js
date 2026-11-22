@@ -38,7 +38,7 @@ function renderSection(h, { id, title, icon, badge, open, onToggle, children }) 
         onClick: onToggle,
       },
       h('span', { style: { fontSize: 13 } }, icon),
-      h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
+      h('span', { style: { flex: '1 1 auto', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, title),
       badge || null,
       h('span', { style: { opacity: 0.6, fontSize: 12 } }, open ? '▼' : '▶'),
     ),
@@ -50,7 +50,7 @@ function renderSection(h, { id, title, icon, badge, open, onToggle, children }) 
             role: 'region',
             style: {
               padding: '0 12px 10px', fontSize: 11, lineHeight: 1.65, whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word', maxHeight: 320, overflowY: 'auto', opacity: 0.9,
+              wordBreak: 'break-word', opacity: 0.9,
             },
           },
           ...children,
@@ -101,7 +101,7 @@ export function renderBranchSessionView(h, props) {
         h('button', { type: 'button', style: { ...button, padding: '3px 10px' }, onClick: options.onBack, title: '返回项目流程主线' }, '← 项目流程'),
         h('span', { style: { fontSize: 14 } }, '🌿'),
         h('div', { style: { minWidth: 0, flex: '1 1 auto' } },
-          h('div', { style: { fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `主支档案 · ${module.name || session.module}`),
+          h('div', { style: { fontSize: 13, fontWeight: 700, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, `主支档案 · ${module.name || session.module}`),
           h('div', { style: { ...muted, fontSize: 12 } }, module.id || session.module),
         ),
         h('span', { style: { ...chip, fontSize: 12 } }, `${ribs.length} 根分支`),
@@ -190,7 +190,7 @@ export function renderBranchSessionView(h, props) {
       h('button', { type: 'button', style: { ...button, padding: '3px 10px' }, onClick: options.onBack, title: '返回项目流程主线' }, '← 项目流程'),
       h('span', { style: { fontSize: 16 } }, persona.icon),
       h('div', { style: { minWidth: 0, flex: '1 1 auto' } },
-        h('div', { style: { fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, brName || session.branch),
+        h('div', { style: { fontSize: 13, fontWeight: 700, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, brName || session.branch),
         h('div', { style: { ...muted, fontSize: 12 } }, `${persona.role} · 所属主支：${modName || session.module}`),
       ),
       brMode ? h('span', { style: { ...chip, fontSize: 12 } }, brMode === 'spike' ? '探索突分支' : '标准推进') : null,
@@ -313,7 +313,8 @@ export function renderBranchSessionView(h, props) {
                         fontSize: 12.5,
                         color: step.done ? 'var(--rdw-ok)' : 'var(--rdw-text-3)',
                         fontWeight: step.done ? 600 : 400,
-                        whiteSpace: 'nowrap',
+                        whiteSpace: 'normal',
+                        overflowWrap: 'anywhere',
                       },
                     },
                     h('span', { style: { width: 14, height: 14, borderRadius: '50%', background: step.done ? 'var(--rdw-ok-soft)' : 'var(--rdw-sunken)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 11 } }, step.done ? '✓' : String(sIdx + 1)),
@@ -485,7 +486,7 @@ export function renderBranchSessionView(h, props) {
       // 快捷科研指令推荐芯片
       h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, overflowX: 'auto' } },
+        { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 8 } },
         h('span', { style: { fontSize: 12, color: 'var(--rdw-text-4)', flex: '0 0 auto' } }, '快捷指令:'),
         ...quickChips.map((chipText, cIdx) =>
           h(
@@ -501,7 +502,8 @@ export function renderBranchSessionView(h, props) {
                 fontSize: 12.5,
                 color: 'var(--rdw-text-2)',
                 cursor: 'pointer',
-                whiteSpace: 'nowrap',
+                whiteSpace: 'normal',
+                overflowWrap: 'anywhere',
               },
               onClick: () => {
                 if (typeof options.onDraftChange === 'function') {

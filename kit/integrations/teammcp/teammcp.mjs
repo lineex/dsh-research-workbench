@@ -28,7 +28,6 @@ const DEFAULT_BUS = 'research-dag'
 const DEFAULT_STATE_PROJECT = 'research-dag'
 const TOKEN_SCHEMA = 1
 const HTTP_TIMEOUT_MS = 5000
-const MAX_TEXT_CHARS = 10000
 const MAX_PROJECT_SEARCH_DEPTH = 8
 const HANDOFF_STATUSES = ['DRAFT', 'PROVISIONAL', 'ACCEPTED', 'REJECTED', 'SUPERSEDED', 'BLOCKED']
 const VERSION = '1.2.0'
@@ -169,13 +168,13 @@ function shortTime(iso) {
   return match[2]
 }
 
-function firstLine(text, max = 200) {
+function firstLine(text) {
   const line = String(text || '')
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((item) => item.trim())
     .filter(Boolean)[0]
-  return line ? line.slice(0, max) : ''
+  return line || ''
 }
 
 const cmpStr = (a, b) => {
@@ -411,7 +410,7 @@ async function api(server, method, apiPath, { token, body, query } = {}) {
     const message =
       data && typeof data === 'object' && data.error
         ? String(data.error)
-        : String(text || `HTTP ${response.status}`).slice(0, 500)
+        : String(text || `HTTP ${response.status}`)
     const code = response.status === 401 || response.status === 403 ? 'E005' : 'E005'
     const err = new TmcpError(
       code,
@@ -886,7 +885,7 @@ function buildPushContent({ projectId, title, data }) {
   if (acceptedTitles.length > 0) lines.push(`已接受: ${acceptedTitles.slice(0, 10).join('、')}`)
   if (nextSteps.length > 0) lines.push(`下一步: ${nextSteps.slice(0, 5).join('；')}`)
   const content = lines.join('\n')
-  const summary = content.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 500)
+  const summary = content.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
   return { content, summary, phase, verifyState, acceptedTitles, pendingTitles }
 }
 
@@ -914,11 +913,10 @@ function parseSince(raw, now = new Date()) {
 
 const isNewerThan = (iso, since) => Boolean(since && iso && new Date(iso).getTime() >= since.getTime())
 
-function normalizeText(value, max = 200) {
+function normalizeText(value) {
   return String(value === undefined || value === null ? '' : value)
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, max)
 }
 
 function asArray(value) {
@@ -1355,10 +1353,10 @@ function buildPublishMessage({ projectId, title, progress, results, ideas, block
   const resultTitles = results.slice(0, 5).map((result) => `${result.stream} v${result.version}`)
   lines.push(`results: ${resultTitles.length > 0 ? resultTitles.join('、') : '(暂无)'}`)
   if (ideas.length > 0) {
-    lines.push(`ideas: ${ideas.slice(0, 2).map((idea) => normalizeText(idea.text, 80)).join('；')}`)
+    lines.push(`ideas: ${ideas.map((idea) => normalizeText(idea.text)).join('；')}`)
   }
   if (blockers.length > 0) {
-    lines.push(`blockers: ${blockers.slice(0, 2).map((blocker) => normalizeText(blocker, 100)).join('；')}`)
+    lines.push(`blockers: ${blockers.map((blocker) => normalizeText(blocker)).join('；')}`)
   }
   return lines.join('\n')
 }
@@ -1437,7 +1435,7 @@ function buildDigestAttention(projects, selfProjectId, stale, since) {
       attention.push({
         projectId: project.projectId,
         kind: 'idea',
-        text: `想法：${normalizeText(idea.text, 120)}`,
+        text: `想法：${normalizeText(idea.text)}`,
         at: idea.at,
         new: isNewerThan(idea.at, since),
       })
@@ -1446,7 +1444,7 @@ function buildDigestAttention(projects, selfProjectId, stale, since) {
       attention.push({
         projectId: project.projectId,
         kind: 'result',
-        text: `结果：${result.stream} v${result.version}（${result.module}）— ${normalizeText(result.summary, 120)}`,
+        text: `结果：${result.stream} v${result.version}（${result.module}）— ${normalizeText(result.summary)}`,
         at: result.acceptedAt,
         new: isNewerThan(result.acceptedAt, since),
       })
@@ -1566,7 +1564,7 @@ function buildDigestMarkdown({
     if (project.results.length === 0) lines.push('- (暂无已接受结果)')
     for (const result of project.results.slice(0, 3)) {
       lines.push(
-        `- ${result.stream} v${result.version}（${result.module}，${result.acceptedAt || '-'}）${result.reviewed ? '（已复核）' : '（待复核）'}：${normalizeText(result.summary, 160)}`,
+        `- ${result.stream} v${result.version}（${result.module}，${result.acceptedAt || '-'}）${result.reviewed ? '（已复核）' : '（待复核）'}：${normalizeText(result.summary)}`,
       )
     }
     lines.push('')
@@ -1574,7 +1572,7 @@ function buildDigestMarkdown({
     lines.push('')
     if (project.ideas.length === 0) lines.push('- (暂无想法)')
     for (const idea of project.ideas.slice(0, 3)) {
-      lines.push(`- ${idea.at || '-'}${idea.tag ? ` [${idea.tag}]` : ''}：${normalizeText(idea.text, 160)}`)
+      lines.push(`- ${idea.at || '-'}${idea.tag ? ` [${idea.tag}]` : ''}：${normalizeText(idea.text)}`)
     }
     lines.push('')
     lines.push('### 复核（满意度）')
@@ -1582,7 +1580,7 @@ function buildDigestMarkdown({
     if (project.reviewed.length === 0) lines.push('- (暂无复核记录)')
     for (const review of project.reviewed.slice(0, 3)) {
       lines.push(
-        `- ${review.stream} v${review.version} → ${review.satisfied ? '满意' : '不满意'}（${review.at}，by ${review.by}）${review.note ? `：${normalizeText(review.note, 100)}` : ''}`,
+        `- ${review.stream} v${review.version} → ${review.satisfied ? '满意' : '不满意'}（${review.at}，by ${review.by}）${review.note ? `：${normalizeText(review.note)}` : ''}`,
       )
     }
     if (project.blockers.length > 0) {
@@ -1880,7 +1878,6 @@ async function cmdPush(options) {
   const data = gatherDagData(root, state, notes)
   const summary = buildPushContent({ projectId, title, data })
   const target = await resolveSendTarget(server, projectAgent.token, existingConfig, options.channel)
-  if (summary.content.length > MAX_TEXT_CHARS) fail('E004', `消息正文超过 ${MAX_TEXT_CHARS} 字符`, 1)
 
   const { data: sent } = await api(server, 'POST', '/api/send', {
     token: projectAgent.token,
@@ -2064,7 +2061,6 @@ async function cmdSend(options) {
 
   const text = typeof options.text === 'string' ? options.text : options._[1]
   if (typeof text !== 'string' || text.trim().length === 0) usageError('--text 必填')
-  if ([...text].length > MAX_TEXT_CHARS) fail('E004', `正文超过 ${MAX_TEXT_CHARS} 字符（当前 ${[...text].length}）`, 1)
   const to = typeof options.to === 'string' ? options.to.trim() : ''
   if (!to) usageError('--to 必填（bus|project|project:<id>|channel:<id>）')
 
@@ -2144,7 +2140,6 @@ async function cmdRoute(options) {
   ]
   if (note) lines.push(note)
   const content = lines.join('\n')
-  if (content.length > MAX_TEXT_CHARS) fail('E004', `消息正文超过 ${MAX_TEXT_CHARS} 字符`, 1)
 
   const busChannel = existingConfig.busChannel || DEFAULT_BUS
   const { data: busSent } = await api(server, 'POST', '/api/send', {
@@ -2392,7 +2387,6 @@ async function cmdPublish(options) {
       ideas: cardData.ideas,
       blockers: cardData.blockers,
     })
-    if (content.length > MAX_TEXT_CHARS) fail('E004', `消息正文超过 ${MAX_TEXT_CHARS} 字符`, 1)
     const { data: sent } = await api(server, 'POST', '/api/send', {
       token: projectAgent.token,
       body: {
@@ -2478,8 +2472,7 @@ async function cmdIdea(options) {
 
   const text = typeof options.text === 'string' ? options.text.trim() : ''
   if (!text) usageError('--text 必填（想法内容）')
-  if ([...text].length > 5000) fail('E004', '想法正文超过 5000 字符', 1)
-  const tag = typeof options.tag === 'string' && options.tag.trim() ? options.tag.trim().slice(0, 40) : ''
+  const tag = typeof options.tag === 'string' && options.tag.trim() ? options.tag.trim() : ''
   await getHealth(server)
 
   const file = appendIdea(root, text, tag)
@@ -2488,7 +2481,6 @@ async function cmdIdea(options) {
   await writeStateField(server, humanAgent.token, DEFAULT_STATE_PROJECT, `${projectId}.ideas`, ideas, 'dag idea')
 
   const content = `[idea] ${projectId}: ${text}`
-  if (content.length > MAX_TEXT_CHARS) fail('E004', `消息正文超过 ${MAX_TEXT_CHARS} 字符`, 1)
   const metadata = { kind: 'idea', projectId, ...(tag ? { tag } : {}) }
   const channel = existingConfig.busChannel || DEFAULT_BUS
   const { data: sent } = await api(server, 'POST', '/api/send', {
@@ -2551,15 +2543,13 @@ async function cmdReview(options) {
 
   const streamInput = typeof options.stream === 'string' ? options.stream.trim() : ''
   const moduleInput = typeof options.module === 'string' ? options.module.trim() : ''
-  if (streamInput.length > 100) usageError('--stream 过长（≤100 字符）')
-  if (moduleInput.length > 100) usageError('--module 过长（≤100 字符）')
   if (!streamInput && !moduleInput) usageError('--stream 或 --module 至少给一个')
   if (options.satisfied && options['not-satisfied']) usageError('--satisfied 与 --not-satisfied 不能同时使用')
   const satisfied = options.satisfied ? true : options['not-satisfied'] ? false : true
   const mode = streamInput ? 'stream' : 'module'
   const note =
     typeof options.note === 'string' && options.note.trim()
-      ? options.note.trim().slice(0, 2000)
+      ? options.note.trim()
       : mode === 'module'
         ? '子项目内容复核'
         : ''
@@ -2678,8 +2668,7 @@ async function cmdReview(options) {
         streams: applied.map((item) => ({ stream: item.stream, version: item.version })),
       }
     }
-    if (content.length > MAX_TEXT_CHARS) fail('E004', `消息正文超过 ${MAX_TEXT_CHARS} 字符`, 1)
-    const { data: sent } = await api(server, 'POST', '/api/send', {
+      const { data: sent } = await api(server, 'POST', '/api/send', {
       token: projectAgent.token,
       body: { channel, content, metadata },
     })

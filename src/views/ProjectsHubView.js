@@ -10,7 +10,7 @@
  *   - 数据洞察区（Data Viz）：纯 SVG 状态环形分布图（Donut Chart）+ 各课题推进度横向对比条；
  *   - 跨项目数据互通网络（Cross-Project Sharing）：汇聚各课题的已回连产物（ACCEPTED Handoffs）、队列定义与想法（Ideas）。
  */
-import { STYLES, PHASES, phaseLabel, truncateText, formatTimeText, WELCOME_COPY } from '../core/constants.js'
+import { STYLES, PHASES, phaseLabel, formatTimeText, WELCOME_COPY } from '../core/constants.js'
 import { renderDonutChart, renderModuleProgressBars } from '../components/Charts.js'
 
 export function renderProjectsHubView(h, props) {
@@ -554,13 +554,11 @@ export function renderProjectsHubView(h, props) {
                         color: 'var(--rdw-text-3)',
                         lineHeight: 1.6,
                         marginBottom: 10,
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
+                        whiteSpace: 'pre-wrap',
+                        overflowWrap: 'anywhere',
                       },
                     },
-                    truncateText(p.goal, 110),
+                    p.goal,
                   )
                 : null,
               // 进度与底部动作
@@ -581,7 +579,7 @@ export function renderProjectsHubView(h, props) {
                 h(
                   'div',
                   { style: { ...row, justifyContent: 'space-between', alignItems: 'center' } },
-                  h('span', { style: { ...muted, fontSize: 12, maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.root }, p.root),
+                  h('span', { style: { ...muted, fontSize: 12, maxWidth: 170, whiteSpace: 'normal', overflowWrap: 'anywhere' }, title: p.root }, p.root),
                   isTrashView
                     ? h(
                         'div',
@@ -743,7 +741,7 @@ export function renderProjectsHubView(h, props) {
                   h('span', { style: { fontSize: 11.5, color: 'var(--rdw-text-4)' } }, formatTimeText(item.at)),
                 ),
                 h('div', { style: { fontSize: 11.5, fontWeight: 600, color: 'var(--rdw-text)' } }, item.title || '共享成果'),
-                h('div', { style: { fontSize: 12.5, color: 'var(--rdw-text-3)' } }, truncateText(item.summary || '', 80)),
+                h('div', { style: { fontSize: 12.5, color: 'var(--rdw-text-3)' } }, item.summary || ''),
               ),
             ),
           )

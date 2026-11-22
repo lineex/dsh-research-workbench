@@ -90,7 +90,7 @@ export function createClientPlugin(React) {
         this.setState({ info: (info && info.componentStack) || '' })
         try {
           // eslint-disable-next-line no-console
-          console.error('[research-dag-workbench] 面板渲染崩溃：', error, info)
+          console.error('[dsh-research-workbench] 面板渲染崩溃：', error, info)
         } catch {
           /* ignore */
         }
@@ -159,7 +159,7 @@ export function createClientPlugin(React) {
                     margin: 0,
                   },
                 },
-                String(info).slice(0, 2000),
+                String(info),
               )
             : null,
         )
@@ -217,7 +217,7 @@ export function createClientPlugin(React) {
               },
               RegisteredPanel,
             ),
-          'dsh-research-dag-workbench: desktop workbench panel',
+          'dsh-research-workbench: desktop workbench panel',
         )
         return
       }
@@ -236,7 +236,7 @@ export function createClientPlugin(React) {
                 RegisteredPanel,
               ),
             ),
-          'dsh-research-dag-workbench: legacy main panel',
+          'dsh-research-workbench: legacy main panel',
         )
         ctx.effect(
           () =>
@@ -251,7 +251,7 @@ export function createClientPlugin(React) {
                 Icon,
               ),
             ),
-          'dsh-research-dag-workbench: legacy sidebar entry',
+          'dsh-research-workbench: legacy sidebar entry',
         )
       }
     },

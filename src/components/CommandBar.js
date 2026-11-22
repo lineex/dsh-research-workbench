@@ -110,7 +110,7 @@ export function renderCommandBar(h, props) {
         onClick: () => call(options.onClick),
       },
       icon ? h('span', { 'aria-hidden': 'true' }, icon) : null,
-      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, label),
+      h('span', { style: { whiteSpace: 'normal', overflowWrap: 'anywhere' } }, label),
     )
   }
 
@@ -167,7 +167,7 @@ export function renderCommandBar(h, props) {
         onClick: () => call(o.onOpenPalette),
       },
       h('span', { style: { fontSize: 11 }, 'aria-hidden': 'true' }, '🔍'),
-      h('span', { style: { flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '跳转项目 / 分支 / 文件…'),
+      h('span', { style: { flex: 1, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere' } }, '跳转项目 / 分支 / 文件…'),
       h('span', { className: 'rdw-kbd' }, '⌘K'),
     ),
     // 状态指示器
@@ -236,11 +236,4 @@ export function renderCommandBar(h, props) {
       h('span', { className: 'rdw-avatar-me', title: '你是这个项目的主研究者（PI）' }, 'PI'),
     ),
   )
-}
-
-/** 标题过长时截断，避免挤掉面包屑与搜索框。 */
-function truncateHead(text) {
-  const value = String(text || '').replace(/\s+/g, ' ').trim()
-  if (value.length <= 14) return value
-  return `${value.slice(0, 13)}…`
 }

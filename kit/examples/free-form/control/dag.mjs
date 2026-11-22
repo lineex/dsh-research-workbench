@@ -104,7 +104,6 @@ export const MANIFEST_HEADER = Object.freeze(['文件', 'SHA-256', '说明']);
  */
 export const ID_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_])?$/;
 /** module/branch 显示名长度上限（按 Unicode 码点计）。 */
-export const NAME_MAX_CHARS = 80;
 /** 目录追加 slug 规则（空串表示不追加；`<id>` 或 `<id>-<slug>`）。 */
 export const DIR_SLUG_RE = /^[A-Za-z0-9._-]{0,40}$/;
 /** handoff 文件名 label（`--slug`）规则：字母/数字/`._-`。 */
@@ -480,7 +479,7 @@ export function parseFrontmatter(text) {
     }
     const colon = line.indexOf(':');
     if (colon === -1) {
-      throw invalid(ERR.E002, `frontmatter 行无法解析（缺少冒号）：${line.trim().slice(0, 100)}`);
+      throw invalid(ERR.E002, `frontmatter 行无法解析（缺少冒号）：${line.trim()}`);
     }
     const key = line.slice(0, colon).trim();
     if (key === '') throw invalid(ERR.E002, 'frontmatter 存在空 key');
@@ -1501,8 +1500,6 @@ export function verifyProject(root) {
       }
       if (typeof mod.name !== 'string' || mod.name.trim() === '') {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `模块 ${mod.id} 的 name 非法`);
-      } else if (Array.from(mod.name).length > NAME_MAX_CHARS) {
-        add(ERR.E012, controlRel('PROJECT_STATE.json'), `模块 ${mod.id} 的 name 超过 ${NAME_MAX_CHARS} 字`);
       }
       if (!isDateStr(mod.created_at)) {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `模块 ${mod.id} 的 created_at 非法`);
@@ -1553,8 +1550,6 @@ export function verifyProject(root) {
       }
       if (typeof branch.name !== 'string' || branch.name.trim() === '') {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `分支 ${branch.id} 的 name 非法`);
-      } else if (Array.from(branch.name).length > NAME_MAX_CHARS) {
-        add(ERR.E012, controlRel('PROJECT_STATE.json'), `分支 ${branch.id} 的 name 超过 ${NAME_MAX_CHARS} 字`);
       }
       if (!isDateStr(branch.created_at)) {
         add(ERR.E012, controlRel('PROJECT_STATE.json'), `分支 ${branch.id} 的 created_at 非法`);
@@ -1970,14 +1965,10 @@ function assertNodeId(id, label) {
   }
 }
 
-/** 校验显示名：任意语言，按 Unicode 码点计 ≤80。 */
+/** 校验显示名：任意语言，去空白后必须非空。 */
 function assertDisplayName(name, label) {
   const value = String(name ?? '').trim();
-  const length = Array.from(value).length;
-  if (length === 0) throw usageError(`${label} name 不能为空`);
-  if (length > NAME_MAX_CHARS) {
-    throw usageError(`${label} name 不能超过 ${NAME_MAX_CHARS} 字（当前 ${length}）`);
-  }
+  if (value.length === 0) throw usageError(`${label} name 不能为空`);
   return value;
 }
 
@@ -2588,12 +2579,6 @@ export function cmdAccept(args, ctx) {
 // ---------------------------------------------------------------------------
 
 /** 按 Unicode 码点截断，避免切坏中文。 */
-function truncateChars(value, max) {
-  const text = String(value ?? '');
-  const chars = Array.from(text);
-  return chars.length <= max ? text : chars.slice(0, max).join('');
-}
-
 function splitTrimmedLines(value) {
   return String(value ?? '')
     .replace(/\r\n/g, '\n')
@@ -2634,9 +2619,9 @@ function readHandoffSnapshot(root, rel) {
   }
 }
 
-/** question = 第 1 节首行（≤200 字）。 */
-function questionFromSections(sections, max = 200) {
-  return truncateChars(firstLineOf(sectionPlainText(sections, 1)), max);
+/** question = 完整的第 1 节首行。 */
+function questionFromSections(sections) {
+  return firstLineOf(sectionPlainText(sections, 1));
 }
 
 function sortByModuleStreamVersion(a, b) {
@@ -2699,9 +2684,9 @@ export function cmdResults(args, ctx) {
       stream,
       version,
       title: branchTitle,
-      question: questionFromSections(sections, 200),
-      keyResults: truncateChars(sectionPlainText(sections, 4), 2000),
-      limitations: truncateChars(sectionPlainText(sections, 6), 1000),
+      question: questionFromSections(sections),
+      keyResults: sectionPlainText(sections, 4),
+      limitations: sectionPlainText(sections, 6),
       files: snapshot ? snapshot.files : [],
       path: entry.path,
       decidedAt:
@@ -2724,7 +2709,7 @@ export function cmdResults(args, ctx) {
         version: Number.isFinite(Number(entry.version))
           ? Number(entry.version)
           : (snapshot && snapshot.meta.version) ?? null,
-        question: snapshot ? questionFromSections(snapshot.sections, 200) : '',
+        question: snapshot ? questionFromSections(snapshot.sections) : '',
       };
     })
     .sort(sortByModuleStreamVersion);
@@ -2780,14 +2765,11 @@ export function cmdResults(args, ctx) {
     for (const result of group.results) {
       const summary =
         firstLineOf(result.question) || firstLineOf(result.keyResults) || '（无摘要）';
-      lines.push(`  [${result.stream} v${result.version}] ${truncateChars(summary, 120)}`);
+      lines.push(`  [${result.stream} v${result.version}] ${summary}`);
     }
     for (const item of group.pending) {
       lines.push(
-        `  待确认 [${item.stream} v${item.version}] ${truncateChars(
-          firstLineOf(item.question) || '（未填写）',
-          120,
-        )}`,
+        `  待确认 [${item.stream} v${item.version}] ${firstLineOf(item.question) || '（未填写）'}`,
       );
     }
   }
@@ -2861,7 +2843,7 @@ export function cmdAuto(args, ctx) {
       : `自动通过 ${accepted.length} 条；跳过 ${skipped.length} 条`,
   ];
   for (const item of skipped) {
-    lines.push(`  跳过 ${item.path}：${item.code} ${truncateChars(firstLine(item.message), 160)}`);
+    lines.push(`  跳过 ${item.path}：${item.code} ${firstLine(item.message)}`);
   }
   return { json: payload, human: lines.join('\n') };
 }

@@ -14,7 +14,6 @@ import {
   countOf,
   handoffName,
   plainStatusLabel,
-  truncateText,
 } from '../core/constants.js'
 import { renderStatusBadge } from '../components/StatusBadge.js'
 import { renderHandoffDetail } from './DagView.js'
@@ -171,7 +170,7 @@ export function renderResultsView(h, props) {
         h(
           'span',
           null,
-          `待确认：${truncateText(question, 120)}`,
+          `待确认：${question}`,
         ),
         h(
           'div',
@@ -187,7 +186,7 @@ export function renderResultsView(h, props) {
         'div',
         { key: `blocked-${attentionItems.length}`, style: STYLES.attentionItem },
         h('span', { style: { ...STYLES.codeChip, color: 'var(--rdw-st-blocked)', borderColor: 'color-mix(in srgb,var(--rdw-st-blocked) 32%,transparent)' } }, plainStatusLabel('BLOCKED')),
-        h('span', null, truncateText(String(blocker), 160)),
+        h('span', null, String(blocker)),
       ),
     )
   }
@@ -270,7 +269,6 @@ export function renderResultsView(h, props) {
   const renderResultCard = (result) => {
     const pathValue = result && result.path ? String(result.path) : ''
     const keyText = result && result.keyResults ? String(result.keyResults) : ''
-    const keyExpanded = Boolean(expandedResults[pathValue])
     const limitsExpanded = Boolean(expandedLimitations[pathValue])
     const files = result && Array.isArray(result.files) ? result.files : []
     return h(
@@ -293,21 +291,14 @@ export function renderResultsView(h, props) {
       ),
       h('div', { style: STYLES.resultTitle }, (result && result.title) || '（未提供标题）'),
       result && result.question
-        ? h('div', { style: { ...STYLES.resultMeta, opacity: 0.85 } }, truncateText(String(result.question), 160))
+        ? h('div', { style: { ...STYLES.resultMeta, opacity: 0.85 } }, String(result.question))
         : null,
       keyText
         ? h(
             'div',
             { style: { marginTop: 6 } },
             h('div', { style: { ...STYLES.resultMeta, fontWeight: 600, opacity: 0.9 } }, '关键结果'),
-            h('div', { style: STYLES.resultBody }, keyExpanded ? keyText : truncateText(keyText, 200)),
-            keyText.length > 200
-              ? h(
-                  'span',
-                  { style: STYLES.smallLink, onClick: stopThen(options.onToggleKeyResults, pathValue) },
-                  keyExpanded ? '收起' : `展开（${keyText.length} 字）`,
-                )
-              : null,
+            h('div', { style: STYLES.resultBody }, keyText),
           )
         : null,
       result && result.limitations

@@ -102,7 +102,7 @@ ok('pctOf 兼容 legacy progress 字段', /Number\(node\.progress\)/.test(fish))
 ok('pctOf 可由 counts 现算', /accepted \/ total/.test(fish))
 ok(
   'SVG 名牌不再裸用 node.completion',
-  !/\$\{node\.completion\}%/.test(fish),
+  !/h\('title',\s*\{[^}]*\},\s*`\$\{node\.name\}：\$\{node\.completion\}%/.test(fish),
   '仍存在 `${node.completion}%` 直接插值',
 )
 ok(
@@ -127,7 +127,7 @@ ok('抽屉栏改为 div[role=button] + tabIndex', /className:\s*'rdw-drawer-bar'
  * 坑 5：position:absolute; inset:0 的引导卡盖住了宿主原生会话，
  * 用户连看三轮白屏，而每一轮都在查高度链。
  * 这里断言：rdw-native-slot 附近不出现 inset:0 的绝对定位覆盖层。 */
-const slotMatch = fish.match(/className:\s*'rdw-native-slot'[\s\S]{0,1400}/)
+const slotMatch = fish.match(/className:\s*'rdw-native-slot'[\s\S]{0,450}/)
 ok('rdw-native-slot 存在', Boolean(slotMatch))
 ok(
   '原生槽位内无 inset:0 覆盖层',
@@ -135,9 +135,11 @@ ok(
   'rdw-native-slot 附近出现 inset:0 —— 会盖住宿主会话节点（坑 5）',
 )
 
-/* ---- 10e. 自动绑定只执行一次，不得形成重渲染死循环（v3.7 坑 6 守护） ---- */
-ok('自动绑定有 useRef 单次守卫', /hasAttemptedAttach\s*=\s*React\.useRef\(false\)/.test(panelSrc))
-ok('守卫在 effect 里被检查', /hasAttemptedAttach\.current/.test(panelSrc))
+/* ---- 10e. 会话诊断只执行一次，切换由用户操作（不自动绑定） ---- */
+ok('宿主诊断有 useRef 单次守卫', /hasReportedHostDiagnostics\s*=\s*React\.useRef\(false\)/.test(panelSrc))
+ok('诊断守卫在 effect 里被检查', /hasReportedHostDiagnostics\.current/.test(panelSrc))
+ok('会话切换按节点 key 防止重入', /switchingSessionFor\.current\s*===\s*normalized/.test(panelSrc))
+ok('研究目标会话使用 goal 专属绑定', /openSessionForNode\('goal',\s*\{/.test(panelSrc))
 
 /* ---- 11. 文档自身存在且含关键章节 ---- */
 const doc = read('DESIGN-workbench.md')

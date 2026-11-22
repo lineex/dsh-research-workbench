@@ -22,7 +22,7 @@ export function renderReasonDialog(h, props) {
   const busy = options.busy || ''
   const fileName = dialog.fileName || dialog.handoff || ''
   const title = `${isAccept ? '接受' : '拒绝'} ${fileName}`
-  const canConfirm = reason.trim().length > 0 && reason.trim().length <= 2000 && !busy
+  const canConfirm = reason.trim().length > 0 && !busy
   const call = (handler) => {
     if (typeof handler === 'function') handler()
   }
@@ -46,8 +46,7 @@ export function renderReasonDialog(h, props) {
       h('div', { style: { ...mono, opacity: 0.72, marginBottom: 8 } }, dialog.path || dialog.handoff || ''),
       h('textarea', {
         value: reason,
-        maxLength: 2000,
-        placeholder: isAccept ? '填写接受理由（必填，会写入 DECISIONS.md）' : '填写拒绝理由（必填，会写入 DECISIONS.md）',
+        placeholder: isAccept ? '填写接受理由（必填，无长度限制，会写入 DECISIONS.md）' : '填写拒绝理由（必填，无长度限制，会写入 DECISIONS.md）',
         'aria-label': '决定理由',
         onChange: (event) => {
           const value = event && event.target ? event.target.value : ''
@@ -58,7 +57,7 @@ export function renderReasonDialog(h, props) {
       h(
         'div',
         { style: { ...row, justifyContent: 'space-between', marginTop: 10 } },
-        h('span', { style: muted }, `${reason.trim().length} / 2000 字`),
+        h('span', { style: muted }, `${reason.trim().length} 字（不限制长度）`),
         h(
           'div',
           { style: { ...row, gap: 8 } },
