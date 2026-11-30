@@ -395,8 +395,16 @@ const mustHave = [
   ['rdw_task', '点名 rdw_task 工具'],
   ['rdw_result', '点名 rdw_result 工具'],
   ['rdw_idea', '点名 rdw_idea 工具'],
+  ['rdw_goal', '点名 rdw_goal 工具（目标卡）'],
+  ['rdw_lit', '点名 rdw_lit 工具（Zotero）'],
   ['不要依赖对话历史', '要求不依赖对话历史'],
   ['不得', '写明不得代替用户判断'],
+  // 目标中的 3A：每任务一个新对话
+  ['一个任务一个对话', '写明「一个任务一个对话」'],
+  // 目标卡：必须逼出推翻条件
+  ['falsifier', '要求好问题卡必须给推翻条件'],
+  // Zotero：不允许编造题录
+  ['不要凭空编造题录', '禁止编造文献题录'],
 ]
 for (const [needle, label] of mustHave) {
   check(PROMPT_TEXT.includes(needle), label, `${label}（缺「${needle}」）`)
