@@ -68,6 +68,9 @@ const EXPECTED_VERSION = JSON.parse(fs.readFileSync(path.join(BUNDLE, 'package.j
 
 const EXPECTED_BRIDGE_ACTIONS = ['publish', 'idea', 'review', 'pull']
 
+/** 主流程里加载的 host 模块句柄，收尾阶段的 v4 可选服务测试要用。 */
+let HOST_MOD = null
+
 const failures = []
 let okCount = 0
 const ok = (message) => {
@@ -187,6 +190,7 @@ async function main() {
   }
 
   const mod = await import(pathToFileURL(path.join(BUNDLE, 'lib', 'host.js')).href)
+  HOST_MOD = mod
 
   /* ------------------------------------------------------ A 模块外形与路由 */
   console.log('')
@@ -1232,10 +1236,93 @@ async function main() {
   }
 }
 
+/* ------------------------------------ v4 可选服务按 inject 注册（回归保护） */
+
+/**
+ * 背景：`apply()` 可能先于 `tools` / `systemPrompt` 挂载。早期实现直接调一次
+ * registerTools，服务还没就绪就静默跳过 —— 表现为「装了插件但 AI 没有工具」。
+ * 现在改用 ctx.inject 等就绪；这里锁住两种宿主（新/旧）的行为。
+ */
+function verifyV4OptionalServices(mod) {
+  console.log('')
+  console.log('v4) 可选服务（inject 模型）')
+
+  const seen = { inject: [], tools: [], sections: [] }
+  const ctxNew = {
+    effect(fn) {
+      fn()
+    },
+    webServer: { register: () => () => {} },
+    tools: { register: (tool) => seen.tools.push(tool.name) },
+    systemPrompt: {
+      section: (section) => {
+        seen.sections.push(section.name)
+        return () => {}
+      },
+    },
+    inject(deps, callback) {
+      seen.inject.push(Array.isArray(deps) ? deps.join('+') : JSON.stringify(deps))
+      callback(ctxNew)
+    },
+  }
+  mod.apply(ctxNew, {})
+  check(seen.inject.length === 2, `v4 用 ctx.inject 等待 2 个可选服务（${seen.inject.length}）`, `inject 调用次数异常：${seen.inject.length}`)
+  check(seen.inject.includes('tools'), '为工具声明 inject=tools', '工具 inject 缺失')
+  check(seen.inject.includes('systemPrompt'), '为提示段声明 inject=systemPrompt', '提示段 inject 缺失')
+  check(seen.tools.length === 4, `inject 就绪后注册 4 个工具（${seen.tools.length}）`, `工具注册数异常：${seen.tools.length}`)
+  check(
+    seen.tools.includes('rdw_project') && seen.tools.includes('rdw_task') && seen.tools.includes('rdw_result') && seen.tools.includes('rdw_idea'),
+    '4 个 rdw_* 工具名齐全',
+    `工具名缺失：${seen.tools.join(',')}`,
+  )
+  check(seen.sections.includes('research-workbench:autopilot'), 'inject 就绪后注册编排提示段', '提示段未注册')
+
+  // 旧宿主 / 精简 mock 没有 ctx.inject：必须退回直接调用且不崩
+  const seenLegacy = { tools: [], sections: [] }
+  const ctxLegacy = {
+    effect(fn) {
+      fn()
+    },
+    webServer: { register: () => () => {} },
+    tools: { register: (tool) => seenLegacy.tools.push(tool.name) },
+    systemPrompt: {
+      section: (section) => {
+        seenLegacy.sections.push(section.name)
+        return () => {}
+      },
+    },
+  }
+  let threw = false
+  try {
+    mod.apply(ctxLegacy, {})
+  } catch {
+    threw = true
+  }
+  check(!threw, '无 ctx.inject 的旧宿主不崩溃', '旧宿主 apply 抛异常')
+  check(seenLegacy.tools.length === 4, `旧宿主直接注册 4 个工具（${seenLegacy.tools.length}）`, `旧宿主工具数异常：${seenLegacy.tools.length}`)
+
+  // 连 tools 服务都没有：必须静默降级，插件仍加载（webServer 路由可用）
+  const ctxNoTools = {
+    effect(fn) {
+      fn()
+    },
+    webServer: { register: () => () => {} },
+  }
+  let threwNoTools = false
+  try {
+    mod.apply(ctxNoTools, {})
+  } catch {
+    threwNoTools = true
+  }
+  check(!threwNoTools, '宿主无 tools 服务时插件仍能加载（降级）', '无 tools 服务时 apply 抛异常')
+}
+
 /* -------------------------------------------------------------------- 收尾 */
 
 main()
   .then(() => {
+    // v4 可选服务注册放在主流程之后独立跑：它需要已加载的 mod 句柄。
+    verifyV4OptionalServices(HOST_MOD)
     try {
       fs.rmSync(TMP, { recursive: true, force: true })
     } catch {
