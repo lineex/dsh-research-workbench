@@ -10,6 +10,7 @@
 import { V4_CSS, V4_RUN_STATUS, V4_STATUS, V4_TABS, V4_TONE_CSS } from './constants.js'
 import {
   fetchV4Feed,
+  fetchV4Goal,
   fetchV4Health,
   postV4Confirm,
   postV4Idea,
@@ -68,6 +69,7 @@ export function createV4Panel(React) {
     const [project, setProject] = useState(initialProject)
     const [tab, setTab] = useState('tasks')
     const [feed, setFeed] = useState(null)
+    const [goalCard, setGoalCard] = useState(null)
     const [capability, setCapability] = useState(null)
     const [busy, setBusy] = useState('')
     const [error, setError] = useState('')
@@ -84,13 +86,17 @@ export function createV4Panel(React) {
       }
     }, [])
 
-    /** 拉取三页签数据（失败不覆盖已有数据，只报错）。 */
+    /** 拉取面板数据（失败不覆盖已有数据，只报错）。 */
     const refresh = useCallback(async () => {
       if (!project) return
       setBusy('refresh')
       setError('')
       try {
-        const [feedPayload, healthPayload] = await Promise.all([fetchV4Feed(project), fetchV4Health()])
+        const [feedPayload, healthPayload, goalPayload] = await Promise.all([
+          fetchV4Feed(project),
+          fetchV4Health(),
+          fetchV4Goal(project),
+        ])
         if (!alive.current) return
         if (feedPayload && feedPayload.ok === false) {
           setError(feedPayload.message || '读取项目数据失败')
@@ -98,6 +104,8 @@ export function createV4Panel(React) {
           setFeed(feedPayload.feed)
         }
         if (healthPayload && healthPayload.ok) setCapability(healthPayload.capability || null)
+        // 目标卡可选：读失败不影响其它页签
+        if (goalPayload && goalPayload.ok) setGoalCard(goalPayload)
       } finally {
         if (alive.current) setBusy('')
       }
@@ -306,7 +314,14 @@ export function createV4Panel(React) {
       'div',
       { className: 'rdw4-tabs' },
       V4_TABS.map((item) => {
-        const count = item.id === 'ideas' ? ideas.length : item.id === 'results' ? pending.length : tasks.length
+        const count =
+          item.id === 'ideas'
+            ? ideas.length
+            : item.id === 'results'
+              ? pending.length
+              : item.id === 'goal'
+                ? 0
+                : tasks.length
         return h(
           'button',
           {
@@ -552,6 +567,89 @@ export function createV4Panel(React) {
       )
     })()
 
+    /** 目标页：好问题卡 + 八层框架（只读展示；写卡由 AI 用 rdw_goal 完成）。 */
+    const goalBody = (() => {
+      if (!goalCard || goalCard.ok === false) {
+        return h(
+          'div',
+          { className: 'rdw4-body' },
+          h('div', { className: 'rdw4-empty' }, '还没有好问题卡。'),
+          h(
+            'p',
+            { className: 'rdw4-hint', style: { marginTop: 10 } },
+            '在原生对话里说「帮我把这个题过一遍好问题卡」，AI 会调用 rdw_goal 逐步问你：竞争性解释是什么、什么观测会推翻它。',
+          ),
+        )
+      }
+      const fields = Object.entries(goalCard.card || {})
+      return h(
+        'div',
+        { className: 'rdw4-body' },
+        h(
+          'p',
+          { className: 'rdw4-hint' },
+          `好问题卡已填 ${goalCard.filled}/${goalCard.total} 项。` +
+            (goalCard.complete ? '立项要素齐了。' : '缺的项由 AI 在对话里逐步补齐；最要紧的是「推翻条件」——写不出就先别开工。'),
+        ),
+        goalCard.goalSummary
+          ? h(
+              'div',
+              { className: 'rdw4-card', style: { borderLeft: '3px solid var(--rdw-accent)' } },
+              h('div', { className: 'rdw4-group-head', style: { marginBottom: 4 } }, '写回项目的研究目标'),
+              h('p', { className: 'rdw4-text' }, goalCard.goalSummary),
+            )
+          : null,
+        fields.length === 0
+          ? h('div', { className: 'rdw4-empty' }, '卡片字段还都是空的。')
+          : h(
+              'div',
+              { className: 'rdw4-group', style: { marginTop: 10 } },
+              h('div', { className: 'rdw4-group-head' }, '卡片字段'),
+              fields.map(([key, field]) =>
+                h(
+                  'div',
+                  { key, className: 'rdw4-card' },
+                  h(
+                    'div',
+                    { className: 'rdw4-card-top' },
+                    h('span', { className: 'rdw4-name' }, (field && field.label) || key),
+                    (field && String(field.value || '').trim()) ? badge('accepted') : badge('todo'),
+                  ),
+                  h(
+                    'p',
+                    { className: `rdw4-text${(field && String(field.value || '').trim()) ? '' : ' rdw4-muted'}` },
+                    (field && String(field.value || '').trim()) || '（待补）',
+                  ),
+                ),
+              ),
+            ),
+        Array.isArray(goalCard.layers) && goalCard.layers.length > 0
+          ? h(
+              'div',
+              { className: 'rdw4-group', style: { marginTop: 12 } },
+              h('div', { className: 'rdw4-group-head' }, '八层假设审计'),
+              goalCard.layers.map((layer) =>
+                h(
+                  'div',
+                  { key: `layer-${layer.id}`, className: 'rdw4-card' },
+                  h(
+                    'div',
+                    { className: 'rdw4-card-top' },
+                    h('span', { className: 'rdw4-mod' }, `L${layer.id}`),
+                    h('span', { className: 'rdw4-name' }, layer.name),
+                    String(layer.answer || '').trim() ? badge('accepted') : badge('todo'),
+                  ),
+                  h('p', { className: 'rdw4-text rdw4-muted' }, layer.ask),
+                  String(layer.answer || '').trim()
+                    ? h('p', { className: 'rdw4-text', style: { marginTop: 4 } }, layer.answer)
+                    : null,
+                ),
+              ),
+            )
+          : null,
+      )
+    })()
+
     return h(
       'div',
       { className: 'rdw4-root' },
@@ -586,7 +684,7 @@ export function createV4Panel(React) {
       tabs,
       error ? h('p', { className: 'rdw4-error' }, error) : null,
       notice ? h('p', { className: 'rdw4-notice' }, notice) : null,
-      body,
+      tab === 'goal' ? goalBody : body,
       h(
         'div',
         { className: 'rdw4-foot' },

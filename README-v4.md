@@ -1,4 +1,4 @@
-﻿# 研究项目工作台 v4 — 自动驾驶模式
+# 研究项目工作台 v4 — 自动驾驶模式
 
 > **你只负责想法、任务、结果。其余流程交给 AI。**
 > 对话界面是 DSH 原生对话，工作台只是旁边的一块面板（想法 / 任务 / 结果）。
@@ -20,7 +20,7 @@ v4 的做法：
 | 项目记忆 | 聊天记录 + 会话绑定 | **项目文件**（`control/`、`modules/`），对话可随时丢弃 |
 | 分支执行 | 每个节点一个会话，手动进去推动 | 独立原生会话自动跑，只回传限长交接 |
 | 前端体积 | 960 KB | 44 KB |
-| 验证门禁 | 10 套（偏 UI 契约） | 4 套 / 313 项（宿主 159 + v4 引擎 100 + 客户端 45 + 端到端 9） |
+| 验证门禁 | 10 套（偏 UI 契约） | 4 套 / 350 项（宿主 169 + v4 引擎 121 + 客户端 53 + 端到端 7） |
 
 ---
 
@@ -68,12 +68,15 @@ npm pack                       # 产出 dsh-research-workbench-4.0.0.tgz
 
 | 工具 | action | 作用 |
 |---|---|---|
-| `rdw_project` | `summary` / `feed` / `goal` | 读限长摘要、读三页签数据、写研究目标 |
+| `rdw_project` | `summary` / `feed` / `goal` | 读限长摘要、读页签数据、写研究目标 |
 | `rdw_task` | `plan` / `branch` / `directive` / `prompt` / `submit` | 落主支、幂等开分支、写任务简报、取开工提示、提交交接 |
 | `rdw_result` | `pending` / `detail` / `confirm` / `reject` | 看待确认、读要点、回连、驳回 |
 | `rdw_idea` | `add` / `list` | 记想法（落盘 `control/IDEAS.md`） |
+| `rdw_goal` | `read` / `write` | **好问题卡 + 八层假设审计**：立项前逼出竞争性解释与推翻条件，自动压成一句写回项目 goal |
+| `rdw_lit` | `search` / `collections` / `mount` / `mounted` / `remove` | **本地 Zotero 只读直通**：搜题录、把条目或合集挂到分支，分支开工提示里会带上 |
 
 界面上你能做的事只有三件：**记想法**、**让分支在独立对话里跑**、**对结果满意/驳回**。
+面板有四个页签：`💡 想法` / `🌿 任务` / `✅ 结果` / `🎯 目标`（目标卡只读展示，写卡由 AI 在对话里问你）。
 
 ---
 
@@ -133,20 +136,23 @@ dsh-research-workbench/
 
 ```bash
 npm run build            # 重新装配 client bundle（幂等）
-npm run verify           # 四套门禁全绿（313 项）
+npm run verify           # 四套门禁全绿（350 项）
 npm run verify:v4        # 只跑 v4 引擎/工具/HTTP
 npm run verify:client    # 只跑 v4 客户端
 npm run verify:e2e       # 只跑真实 HTTP 端到端（装配校验）
-npm run verify:legacy    # v3 的 10 套旧门禁（留档回归用）
+npm run verify:legacy    # v3 旧门禁已归档到 verify/legacy/（随 src/legacy/ 留档）
 ```
 
 ---
 
 ## 已知边界
 
-- **分支自动执行依赖宿主 `sessionController`。** 该服务在本机 DSH 存在，但插件拿到的 `ctx` 是否直接暴露它，需要真机确认。拿不到时 `/v4/run-branch` 会返回 `E_DEGRADED`，面板提示「让 AI 用子代理执行分支」——流程仍然能跑，只是分支跑在主对话的子代理树里。
-- **AI 的记忆边界靠工具约束，不靠模型自觉。** 提示段写死了「开工先读摘要」「不得代替用户确认」，但模型仍可能偶尔越界；`verify-v4.mjs` 对提示段文本和 `confirm` 状态机都有断言，改动提示段会被门禁挡住。
+- **分支自动执行已在真机验证通过。** 实测链路：`sessionController.create({cwd})` → `prompt(request, signal)` → `wait(request, signal)` → `succeeded`，真实创建了独立会话并跑完分支任务。两个真机才暴露的约束已固化进代码与门禁：
+  - `prompt`/`wait` 的第二个参数是 `AbortSignal`，宿主内部先调 `signal.throwIfAborted()`；不传会抛 `Cannot read properties of undefined (reading 'throwIfAborted')`。
+  - Cordis 的 `ctx` 是代理：读未在 `inject` 里声明的服务会抛 `cannot get property "X" without inject`。客户端上下文拿不到 `sessionController`，所以宿主在 `ctx.inject(['sessionController'])` 就绪时把服务句柄交给 `sessions.mjs` 缓存，供 HTTP 路由使用。
+- **AI 的记忆边界靠工具约束，不靠模型自觉。** 提示段写死了「开工先读摘要」「不得代替用户确认」「一个任务一个对话」，但模型仍可能偶尔越界；`verify-v4.mjs` 对提示段文本和 `confirm` 状态机都有断言，改动提示段会被门禁挡住。
 - **`dag graft` 只接受 PROVISIONAL。** 这是真实状态机约束（实测踩坑）：已驳回的交接必须先改完重新提交新版本，不能直接回连。引擎会把 CLI 的晦涩错误翻译成可执行提示。
+- **Zotero 需要本机 Zotero 桌面版在跑。** 未启动时 `rdw_lit` 返回 `E_ZOTERO` + 可执行提示（「先启动 Zotero」），不会编造题录。
 
 ---
 

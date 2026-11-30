@@ -49,6 +49,11 @@ export async function fetchV4Feed(project) {
   return requestJson(withQuery(`${ROUTE}/v4/feed`, project))
 }
 
+/** GET /v4/goal —— 好问题卡与八层框架当前内容。 */
+export async function fetchV4Goal(project) {
+  return requestJson(withQuery(`${ROUTE}/v4/goal`, project))
+}
+
 /** GET /v4/pending —— 待确认结果与草稿。 */
 export async function fetchV4Pending(project) {
   return requestJson(withQuery(`${ROUTE}/v4/pending`, project))

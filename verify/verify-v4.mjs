@@ -261,11 +261,16 @@ const mockCtx = {
   },
 }
 const count = registerTools(mockCtx)
-check(count === 4, `注册 4 个工具（实际 ${count}）`, `工具数错误：${count}`)
+check(count === 6, `注册 6 个工具（实际 ${count}）`, `工具数错误：${count}`)
 check(
   TOOL_NAMES.every((name) => registered.some((tool) => tool.name === name)),
-  '4 个工具名齐全',
+  '6 个工具名齐全',
   '工具名缺失',
+)
+check(
+  ['rdw_goal', 'rdw_lit'].every((name) => TOOL_NAMES.includes(name)),
+  '保留能力已暴露：rdw_goal（目标卡）/ rdw_lit（Zotero）',
+  '目标卡或 Zotero 工具缺失',
 )
 check(registered.every((tool) => tool.description && tool.description.length > 30), '每个工具都有说明', '工具缺说明')
 check(registered.every((tool) => tool.output && typeof tool.output.render === 'function'), '每个工具都有 output.render', '工具缺 render')
@@ -299,6 +304,73 @@ check(toolIdeaList.ok && toolIdeaList.items[0].text.includes('工具层'), 'rdw_
 const cwdCtx = { agent: { session: { header: { cwd: ROOT } } } }
 const byCwd = await summaryTool.execute({ action: 'summary' }, cwdCtx)
 check(byCwd && typeof byCwd.text === 'string' && byCwd.text.length > 0, '工具可用会话 cwd 兜底项目根', 'cwd 兜底失败')
+
+/* ------------------------------------ C2. 保留能力：目标卡 + Zotero（工具层） */
+
+// 全部在临时副本上跑，绝不碰 kit/examples（真机上曾误改示例项目）
+const projectG = freshProject('goal')
+const goalTool = byName.get('rdw_goal')
+
+const goalRead0 = await goalTool.execute({ root: projectG, action: 'read' }, {})
+check(goalRead0.ok && goalRead0.total === 11, `rdw_goal read 返回 11 个字段（${goalRead0.total}）`, `目标卡字段数错误：${goalRead0 && goalRead0.total}`)
+check(Array.isArray(goalRead0.layers) && goalRead0.layers.length === 9, 'rdw_goal 返回八层框架（9 层）', `框架层数错误：${goalRead0 && goalRead0.layers.length}`)
+check(goalRead0.layers[0].ask.length > 5, '每一层都带提问引导', '框架层缺 ask')
+
+const goalWrite = await goalTool.execute(
+  {
+    root: projectG,
+    action: 'write',
+    card: { question: '早期补磷是否降低 30 天死亡', falsifier: '加权 HR 跨 1 且 CI 窄', hypotheses: 'A 有效 / B 无效' },
+    layers: [{ id: '0', answer: 'time zero = 入 ICU 时刻' }],
+  },
+  {},
+)
+check(goalWrite.ok && goalWrite.updated >= 3, 'rdw_goal write 落盘', `目标卡写入失败：${JSON.stringify(goalWrite).slice(0, 160)}`)
+check(/推翻条件/.test(goalWrite.goalSummary), '目标卡自动压成「问题 + 推翻条件」', `合成目标异常：${goalWrite.goalSummary}`)
+const goalCardFile = path.join(projectG, 'control', 'rdw-goal-card.json')
+check(fs.existsSync(goalCardFile), '目标卡落 control/rdw-goal-card.json（与 v3 同格式）', '目标卡文件缺失')
+const stateG = JSON.parse(fs.readFileSync(path.join(projectG, 'control', 'PROJECT_STATE.json'), 'utf8'))
+check(stateG.project.goal.includes('推翻条件'), '合成目标已回写 PROJECT_STATE.goal', `goal 未回写：${stateG.project.goal}`)
+
+const goalLayer = await goalTool.execute({ root: projectG, action: 'write', layers: [{ id: '99', answer: 'x' }] }, {})
+check(goalLayer.ok === false && goalLayer.code === 'E_PARAM', '非法框架层 id -> E_PARAM', `非法层未拦截：${goalLayer && goalLayer.code}`)
+
+// 示例项目必须保持原样（防止门禁自己改脏仓库）
+const exampleGoal = JSON.parse(fs.readFileSync(path.join(EXAMPLE, 'control', 'PROJECT_STATE.json'), 'utf8')).project.goal
+check(
+  exampleGoal.includes('在成人 ICU 低磷血症患者中评估'),
+  'kit/examples 示例项目未被门禁修改',
+  `示例项目已被改脏：${exampleGoal}`,
+)
+
+const litTool = byName.get('rdw_lit')
+const litMounted0 = await litTool.execute({ root: projectG, action: 'mounted', module: 'M40', branch: 'B40-01' }, {})
+check(litMounted0.ok && Array.isArray(litMounted0.itemKeys), 'rdw_lit mounted 可读', `mounted 失败：${JSON.stringify(litMounted0).slice(0, 120)}`)
+
+const litMount = await litTool.execute(
+  { root: projectG, action: 'mount', module: 'M40', branch: 'B40-01', itemKeys: ['ABCD1234'], collectionKey: 'EFGH5678' },
+  {},
+)
+check(litMount.ok && litMount.mount.count === 1 && litMount.mount.collectionKey === 'EFGH5678', 'rdw_lit mount 落盘', `mount 失败：${JSON.stringify(litMount).slice(0, 160)}`)
+const ribMetaG = JSON.parse(fs.readFileSync(path.join(projectG, 'control', 'rdw-rib-meta.json'), 'utf8'))
+check(
+  ribMetaG.ribs && ribMetaG.ribs['B40-01'] && ribMetaG.ribs['B40-01'].itemKeys.includes('ABCD1234'),
+  '文献挂载写 control/rdw-rib-meta.json（与 v3 同字段）',
+  '挂载未写入 rib-meta',
+)
+
+const litRemove = await litTool.execute({ root: projectG, action: 'remove', module: 'M40', branch: 'B40-01', itemKeys: ['ABCD1234'] }, {})
+check(litRemove.ok && litRemove.mount.count === 0, 'rdw_lit remove 生效', `remove 失败：${JSON.stringify(litRemove).slice(0, 120)}`)
+
+const litBadKey = await litTool.execute({ root: projectG, action: 'mount', module: 'M40', branch: 'B40-01', itemKeys: ['bad'] }, {})
+check(litBadKey.ok === false && litBadKey.code === 'E_PARAM', '非法条目 key -> E_PARAM', `非法 key 未拦截：${litBadKey && litBadKey.code}`)
+
+const litNoZotero = await litTool.execute({ root: projectG, action: 'search', query: 'phosphatemia' }, {})
+check(
+  litNoZotero.ok === false && litNoZotero.code === 'E_ZOTERO' && String(litNoZotero.hint).length > 0,
+  'Zotero 未启动时返回可执行提示（E_ZOTERO + hint）',
+  `Zotero 不可用未结构化：${JSON.stringify(litNoZotero).slice(0, 160)}`,
+)
 
 /* ---------------------------------------------------------------- D. 提示段 */
 
@@ -401,6 +473,20 @@ check(httpSummary.handled && httpSummary.status === 200 && httpSummary.json.text
 const httpFeed = await call('GET', '/v4/feed')
 check(httpFeed.handled && httpFeed.status === 200 && Array.isArray(httpFeed.json.feed.tasks), '/v4/feed 200', `/v4/feed 异常：${httpFeed.status}`)
 
+// 目标卡只读接口（面板「目标」页用）
+const httpGoal = await call('GET', `/v4/goal?project=${encodeURIComponent(projectG)}`)
+check(httpGoal.handled && httpGoal.status === 200, '/v4/goal 200', `/v4/goal 异常：${httpGoal.status} ${httpGoal.json && httpGoal.json.message}`)
+check(
+  httpGoal.json && httpGoal.json.ok === true && httpGoal.json.total === 11 && Array.isArray(httpGoal.json.layers),
+  '/v4/goal 返回卡片与八层框架',
+  `/v4/goal 结构异常：${JSON.stringify(httpGoal.json).slice(0, 160)}`,
+)
+check(
+  httpGoal.json && String(httpGoal.json.goalSummary || '').includes('推翻条件'),
+  '/v4/goal 带回写好的研究目标',
+  '目标卡未带回 goalSummary',
+)
+
 const httpIdea = await call('POST', '/v4/idea', { text: 'HTTP 层想法' })
 check(httpIdea.handled && httpIdea.status === 200 && httpIdea.json.ok === true, '/v4/idea 200', `/v4/idea 异常：${httpIdea.status} ${httpIdea.json && httpIdea.json.message}`)
 check(Array.isArray(httpIdea.json.feed.ideas) && httpIdea.json.feed.ideas.some((item) => item.text.includes('HTTP 层')), '/v4/idea 回带最新 feed', '/v4/idea 未回带 feed')
@@ -457,17 +543,48 @@ clearRuns()
 check(canRunInSession({}) === false, '无 sessionController -> canRunInSession false', 'canRunInSession 误判')
 check(viewRun('nope') === null, '未知 run 返回 null', 'viewRun 未返回 null')
 
+// 真机踩坑回归：Cordis 的 ctx 是代理，读未 inject 的服务会抛异常；
+// capability() 必须逐项 try，不能因为一次抛错把整个 /v4/health 打成 500。
+const throwingCtx = {
+  get tools() {
+    throw new Error('cannot get property "tools" without inject')
+  },
+  get systemPrompt() {
+    throw new Error('cannot get property "systemPrompt" without inject')
+  },
+  get sessionController() {
+    throw new Error('cannot get property "sessionController" without inject')
+  },
+}
+let capThrew = false
+let capValue = null
+try {
+  capValue = capability(throwingCtx)
+} catch {
+  capThrew = true
+}
+check(!capThrew, 'capability() 面对抛异常的 ctx 不崩', 'capability() 被 ctx 抛错打断')
+check(capValue && capValue.tools === false && capValue.systemPrompt === false, '服务读取抛错时上报 false', `能力上报错误：${JSON.stringify(capValue)}`)
+
 /** 模拟一个可用的 sessionController：create→prompt→wait 全链路。 */
 const mockSessionCtx = {
   sessionController: {
     async create() {
       return { sessionId: 'session-mock-1' }
     },
-    async prompt(request) {
+    async prompt(request, signal) {
+      // 真机实测：宿主先调 signal.throwIfAborted()，不传 signal 会 TypeError。
+      if (!signal || typeof signal.throwIfAborted !== 'function') {
+        throw new TypeError("Cannot read properties of undefined (reading 'throwIfAborted')")
+      }
+      signal.throwIfAborted()
       mockSessionCtx.lastPrompt = request
       return { accepted: true }
     },
-    async wait() {
+    async wait(_request, signal) {
+      if (!signal || typeof signal.throwIfAborted !== 'function') {
+        throw new TypeError("Cannot read properties of undefined (reading 'throwIfAborted')")
+      }
       return {
         reason: 'idle',
         state: { running: false },

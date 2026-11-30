@@ -1261,18 +1261,27 @@ function verifyV4OptionalServices(mod) {
       },
     },
     inject(deps, callback) {
-      seen.inject.push(Array.isArray(deps) ? deps.join('+') : JSON.stringify(deps))
-      callback(ctxNew)
+      const names = Array.isArray(deps) ? deps : Object.keys(deps || {})
+      seen.inject.push(names.join('+'))
+      // 把「带注入的上下文」作为参数传给回调 —— Cordis 的真实语义。
+      const scoped = { ...ctxNew }
+      for (const serviceName of names) {
+        if (serviceName === 'tools') scoped.tools = ctxNew.tools
+        if (serviceName === 'systemPrompt') scoped.systemPrompt = ctxNew.systemPrompt
+        if (serviceName === 'sessionController') scoped.sessionController = null
+      }
+      callback(scoped)
     },
   }
   mod.apply(ctxNew, {})
-  check(seen.inject.length === 2, `v4 用 ctx.inject 等待 2 个可选服务（${seen.inject.length}）`, `inject 调用次数异常：${seen.inject.length}`)
+  check(seen.inject.length === 3, `v4 用 ctx.inject 等待 3 个可选服务（${seen.inject.length}）`, `inject 调用次数异常：${seen.inject.length}`)
   check(seen.inject.includes('tools'), '为工具声明 inject=tools', '工具 inject 缺失')
   check(seen.inject.includes('systemPrompt'), '为提示段声明 inject=systemPrompt', '提示段 inject 缺失')
-  check(seen.tools.length === 4, `inject 就绪后注册 4 个工具（${seen.tools.length}）`, `工具注册数异常：${seen.tools.length}`)
+  check(seen.inject.includes('sessionController'), '为分支会话声明 inject=sessionController', '会话服务 inject 缺失')
+  check(seen.tools.length === 6, `inject 就绪后注册 6 个工具（${seen.tools.length}）`, `工具注册数异常：${seen.tools.length}`)
   check(
-    seen.tools.includes('rdw_project') && seen.tools.includes('rdw_task') && seen.tools.includes('rdw_result') && seen.tools.includes('rdw_idea'),
-    '4 个 rdw_* 工具名齐全',
+    ['rdw_project', 'rdw_task', 'rdw_result', 'rdw_idea', 'rdw_goal', 'rdw_lit'].every((toolName) => seen.tools.includes(toolName)),
+    '6 个 rdw_* 工具名齐全（含目标卡与 Zotero）',
     `工具名缺失：${seen.tools.join(',')}`,
   )
   check(seen.sections.includes('research-workbench:autopilot'), 'inject 就绪后注册编排提示段', '提示段未注册')
@@ -1299,7 +1308,7 @@ function verifyV4OptionalServices(mod) {
     threw = true
   }
   check(!threw, '无 ctx.inject 的旧宿主不崩溃', '旧宿主 apply 抛异常')
-  check(seenLegacy.tools.length === 4, `旧宿主直接注册 4 个工具（${seenLegacy.tools.length}）`, `旧宿主工具数异常：${seenLegacy.tools.length}`)
+  check(seenLegacy.tools.length === 6, `旧宿主直接注册 6 个工具（${seenLegacy.tools.length}）`, `旧宿主工具数异常：${seenLegacy.tools.length}`)
 
   // 连 tools 服务都没有：必须静默降级，插件仍加载（webServer 路由可用）
   const ctxNoTools = {

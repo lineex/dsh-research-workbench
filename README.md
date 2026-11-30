@@ -20,7 +20,7 @@ v4 的做法：
 | 项目记忆 | 聊天记录 + 会话绑定 | **项目文件**（`control/`、`modules/`），对话可随时丢弃 |
 | 分支执行 | 每个节点一个会话，手动进去推动 | 独立原生会话自动跑，只回传限长交接 |
 | 前端体积 | 960 KB | 44 KB |
-| 验证门禁 | 10 套（偏 UI 契约） | 4 套 / 313 项（宿主 159 + v4 引擎 100 + 客户端 45 + 端到端 9） |
+| 验证门禁 | 10 套（偏 UI 契约） | 4 套 / 350 项（宿主 169 + v4 引擎 121 + 客户端 53 + 端到端 7） |
 
 ---
 
@@ -133,11 +133,11 @@ dsh-research-workbench/
 
 ```bash
 npm run build            # 重新装配 client bundle（幂等）
-npm run verify           # 四套门禁全绿（313 项）
+npm run verify           # 四套门禁全绿（350 项）
 npm run verify:v4        # 只跑 v4 引擎/工具/HTTP
 npm run verify:client    # 只跑 v4 客户端
 npm run verify:e2e       # 只跑真实 HTTP 端到端（装配校验）
-npm run verify:legacy    # v3 的 10 套旧门禁（留档回归用）
+npm run verify:legacy    # v3 旧门禁已归档到 verify/legacy/（随 src/legacy/ 留档）
 ```
 
 ---

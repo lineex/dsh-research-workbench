@@ -19,7 +19,8 @@
     "verify:client": "node verify/verify-v4-client.mjs",
     "verify:e2e": "node verify/verify-v4-e2e.mjs",
     "verify:legacy": "echo v3 门禁已归档到 verify/legacy/，随 src/legacy/ 一起留档，不再随包发布",
-    "pack:check": "node scripts/check-workbench-package.mjs"
+    "pack:check": "node scripts/check-workbench-package.mjs",
+    "verify:live": "node verify/verify-v4-live.mjs"
   },
   "exports": {
     ".": "./lib/host.js",

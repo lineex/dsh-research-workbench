@@ -277,6 +277,9 @@ async function renderWithFeed(feed, capability = { tools: true, systemPrompt: tr
     if (target.includes('/v4/feed')) {
       return { status: 200, json: async () => ({ ok: true, feed, capability }) }
     }
+    if (target.includes('/v4/goal')) {
+      return { status: 200, json: async () => ({ ...demoGoal }) }
+    }
     if (target.includes('/v4/health')) {
       return { status: 200, json: async () => ({ ok: true, version: 4, capability }) }
     }
@@ -309,6 +312,25 @@ async function renderWithFeed(feed, capability = { tools: true, systemPrompt: tr
     panelTree = component({ injected: {} })
   }
   return { tree: panelTree, calls, flatText: flatten(panelTree).join(' | ') }
+}
+
+/** 目标卡 fixture（/v4/goal 形状，与 lib/v4/goal-zotero.mjs 的 readGoalCard 一致）。 */
+const demoGoal = {
+  ok: true,
+  filled: 2,
+  total: 11,
+  complete: false,
+  card: {
+    title: { label: '课题标题', value: '早期补磷与 30 天死亡' },
+    question: { label: '要回答的研究问题', value: '早期补磷是否降低 30 天死亡' },
+    falsifier: { label: '什么观测会推翻当前假设', value: '加权 HR 跨 1 且 CI 窄' },
+    hypotheses: { label: '竞争性解释（至少两条）', value: '' },
+  },
+  layers: [
+    { id: '0', name: '端点结构', ask: '起终点怎么设定？time zero 在哪？', answer: 't0 = 入 ICU' },
+    { id: '4', name: '时间角色', ask: '时间是什么？', answer: '' },
+  ],
+  goalSummary: '早期补磷是否降低 30 天死亡；推翻条件：加权 HR 跨 1 且 CI 窄',
 }
 
 const demoFeed = {
@@ -441,6 +463,21 @@ if (ideaTextarea) {
     check(body.text.includes('截尾阈值'), 'idea 带上正文', `idea 正文错误：${body.text}`)
   }
 }
+
+/* --------------------------------------------------- D2. 目标页（好问题卡） */
+
+console.log('\n== D2. 目标页（好问题卡）==')
+
+await clickButton('目标', '切目标页')
+currentTree = renderPanel()
+const goalText = flatten(currentTree).join(' | ')
+check(rendered.calls.some((call) => call.url.includes('/v4/goal')), '面板启动即拉取 /v4/goal', '未拉取目标卡')
+check(goalText.includes('好问题卡已填'), '目标页显示填写进度', '目标页缺进度')
+check(goalText.includes('早期补磷与 30 天死亡'), '目标页显示卡片字段值', '目标页缺字段值')
+check(goalText.includes('推翻条件'), '目标页显示写回的研究目标', '目标页缺 goalSummary')
+check(goalText.includes('八层假设审计'), '目标页显示八层框架', '目标页缺八层框架')
+check(goalText.includes('端点结构') && goalText.includes('时间角色'), '目标页逐层列出', '层列表缺失')
+check(goalText.includes('（待补）'), '未填字段标「待补」（而不是空白）', '未填字段未标注')
 
 /* ---------------------------------------------------------------- E. 降级 */
 

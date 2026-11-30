@@ -1,17 +1,24 @@
-/**
+﻿/**
  * v4 自动驾驶 — 前端常量与样式。
  *
  * 只保留三页签需要的令牌；不引入第三方依赖，样式全部走宿主主题变量，
  * 明暗主题与主题切换由宿主统一处理（V4-CONTRACT §6）。
  */
 
-/** 三个页签（用户只关心这三种东西）。 */
+/** 宿主路由前缀（与 lib/host.js 的 ROUTE_PREFIX 一致）。 */
 export const V4_ROUTE = '/research-workbench'
 
+/**
+ * 页签（用户只关心这几种东西）。
+ *
+ * 默认停「任务」：那是用户最常看的一屏。目标卡放在「结果」之后而不是最前，
+ * 因为它是立项时看一次的，不该占据每次打开工作台的视线。
+ */
 export const V4_TABS = [
   { id: 'ideas', label: '想法', icon: '💡', hint: '随手记下的判断、疑问、灵感，落盘到项目，不会随对话丢失' },
   { id: 'tasks', label: '任务', icon: '🌿', hint: 'AI 正在推进的分支；需要加速时可在独立对话里执行' },
   { id: 'results', label: '结果', icon: '✅', hint: '待你确认的成果与已回连主线的结果' },
+  { id: 'goal', label: '目标', icon: '🎯', hint: '好问题卡与八层假设审计：这个课题能不能被观测推翻' },
 ]
 
 /** 分支状态 → 显示文案与色调。 */
@@ -78,6 +85,7 @@ export const V4_CSS = `
 .rdw4-idea-tag{color:var(--rdw-accent,#0969da);font-weight:600}
 .rdw4-strip{display:flex;gap:10px;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid var(--rdw-line,#e6e8eb);background:var(--rdw-sunken,#f6f8fa);font-size:11px;color:var(--rdw-text-3,#8b949e)}
 .rdw4-strip b{color:var(--rdw-text,#1f2328);font-weight:650}
+.rdw4-muted{color:var(--rdw-text-3,#8b949e);font-style:italic}
 .rdw4-error{margin:0 0 8px;padding:7px 10px;border-radius:6px;background:var(--rdw-danger-soft,#ffebe9);color:var(--rdw-danger,#cf222e);font-size:11.5px}
 .rdw4-notice{margin:0 0 8px;padding:7px 10px;border-radius:6px;background:var(--rdw-warn-soft,#fff8c5);color:var(--rdw-warn,#9a6700);font-size:11.5px}
 .rdw4-foot{padding:6px 12px;border-top:1px solid var(--rdw-line,#e6e8eb);display:flex;align-items:center;gap:8px;font-size:11px;color:var(--rdw-text-3,#8b949e)}
