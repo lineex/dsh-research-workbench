@@ -18,46 +18,17 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 
 /**
- * 模块清单与构建顺序（v2.4 项目流程主线优先）。
- * 在 v2.1 基础上新增 FishboneView（项目流程主线首屏）与 FishboneDialogs（创建分支/回连弹窗）；
- * 依赖顺序：对话框只依赖 constants，视图只依赖 constants，均可安全前置。
+ * 模块清单与构建顺序（v4 自动驾驶）。
+ *
+ * v4 只装配「想法 / 任务 / 结果」三页签面板 + 原生对话分栏；
+ * v3 的工程视图（Fishbone/DAG/Handoff/ProjectsHub…）不再打包，
+ * 源码保留在 src/legacy/ 供查阅与回退，不影响产物大小。
  */
 const SOURCES = [
-  'src/core/constants.js',
-  'src/core/theme.js',
-  'src/core/api.js',
-  'src/components/StatusBadge.js',
-  'src/components/ContextMenu.js',
-  'src/components/ThemePicker.js',
-  'src/components/Header.js',
-  'src/components/CommandBar.js',
-  'src/components/ProjectBar.js',
-  'src/components/StatCards.js',
-  'src/components/ReasonDialog.js',
-  'src/components/FishboneDialogs.js',
-  'src/components/HandoffTable.js',
-  'src/components/IssueList.js',
-  'src/components/RunConsole.js',
-  'src/components/Toast.js',
-  'src/components/Charts.js',
-  // v3.10 研究目标编辑器（八层假设审计 + 好问题卡）。漏加这两条会让 bundle 缺少实现，
-  // 运行时点开目标卡直接报错；verify-client 现已加「src 下所有被 import 的模块都必须在清单内」自测兜住。
-  'src/core/goal-skills.js',
-  'src/components/GoalCardView.js',
-  'src/views/ResultsView.js',
-  'src/views/OverviewView.js',
-  'src/views/DagView.js',
-  'src/views/HandoffsView.js',
-  'src/views/ControlView.js',
-  'src/views/ContentView.js',
-  'src/views/FishboneView.js',
-  'src/views/LeaderLogView.js',
-  'src/views/BranchSessionView.js',
-  'src/views/NetworkView.js',
-  'src/views/EngineeringView.js',
-  'src/views/ProjectsHubView.js',
-  'src/WorkbenchPanel.js',
-  'src/index.js',
+  'src/v4/constants.js',
+  'src/v4/api.js',
+  'src/v4/Panel.js',
+  'src/v4/index.js',
 ]
 
 /**

@@ -1,8 +1,8 @@
 {
   "name": "dsh-research-workbench",
-  "version": "3.11.7",
+  "version": "4.0.0",
   "type": "module",
-  "description": "项目流程式研究项目工作台：项目目标=研究目标，主支=研究阶段，分支=从任意位置长出的探索/修正智能体；成果满意后一键回连主支。",
+  "description": "自动驾驶式研究项目工作台：你只给想法和任务、只看结果；立项/拆主支/开分支/跑分析/写交接由 AI 用 rdw_* 工具推进。对话保持 DSH 原生界面，工作台只做侧边三栏（想法/任务/结果）。",
   "license": "MIT",
   "author": "lineex (https://github.com/lineex)",
   "icon": "./icon.svg",
@@ -13,17 +13,13 @@
   "main": "./lib/host.js",
   "scripts": {
     "build": "node tools/build-client.mjs",
-    "verify": "node verify/verify-host.mjs && node verify/verify-ai-mainline.mjs && node verify/verify-client.mjs && node verify/verify-layout.mjs && node verify/verify-doc.mjs && node verify/verify-bundle-coverage.mjs && node verify/verify-kit-root.mjs && node verify/verify-session-bind.mjs && node verify/verify-inheritance-text.mjs && node verify/verify-host-inheritance.mjs && node verify/verify-new-project-flow.mjs",
-    "verify:coverage": "node verify/verify-bundle-coverage.mjs",
-    "verify:kit": "node verify/verify-kit-root.mjs",
-    "verify:session": "node verify/verify-session-bind.mjs && node verify/verify-inheritance-text.mjs && node verify/verify-host-inheritance.mjs",
-    "verify:inherit": "node verify/verify-inheritance-text.mjs && node verify/verify-host-inheritance.mjs",
-    "verify:layout": "node verify/verify-layout.mjs",
-    "verify:doc": "node verify/verify-doc.mjs",
-    "pack:check": "node scripts/check-workbench-package.mjs",
-    "preview:layout": "node tools/preview-layout.mjs",
-    "preview": "node tools/render-real.mjs && node tools/shot-proto.mjs .preview/real-render.html .preview/real-render.png 1680 1000",
-    "measure": "node tools/render-real.mjs && node tools/measure-layout.mjs .preview/real-render.html 1680 1000"
+    "verify": "node verify/verify-host.mjs && node verify/verify-v4.mjs && node verify/verify-v4-client.mjs && node verify/verify-v4-e2e.mjs",
+    "verify:host": "node verify/verify-host.mjs",
+    "verify:v4": "node verify/verify-v4.mjs",
+    "verify:client": "node verify/verify-v4-client.mjs",
+    "verify:e2e": "node verify/verify-v4-e2e.mjs",
+    "verify:legacy": "echo v3 门禁已归档到 verify/legacy/，随 src/legacy/ 一起留档，不再随包发布",
+    "pack:check": "node scripts/check-workbench-package.mjs"
   },
   "exports": {
     ".": "./lib/host.js",
@@ -33,9 +29,8 @@
   },
   "files": [
     "lib/",
-    "src/",
+    "src/v4/",
     "tools/build-client.mjs",
-    "tools/preview-layout.mjs",
     "cordis.patch.yml",
     "kit/",
     "icon.svg",
