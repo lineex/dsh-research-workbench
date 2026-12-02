@@ -18,13 +18,19 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 
 /**
- * 模块清单与构建顺序（沿用 GitHub 原版三栏布局）。
+ * 模块清单与构建顺序（v4 自动驾驶面板）。
  *
- * 这是 dsh-research-workbench 原本的界面：鱼骨主线 + 分支树 + 嵌入式原生会话 +
- * 结果/交接/DAG/项目总览等工程视图。v4 自动驾驶的托盘面板代码保留在 src/v4/
- * 供以后启用，但不参与本次打包。
+ * 装配「想法 / 任务 / 结果 / 目标」四页签面板。它注册为**独立主面板**
+ * （key=research-workbench），不接管宿主框架 —— 原生的「对话」面板仍是默认视图，
+ * 技能与指令照常叠加使用；需要看项目进度时从侧栏切到工作台。
+ *
+ * GitHub 原版三栏界面（鱼骨主线 + 嵌入式会话 + 结果面板）源码保留在 src/legacy/
+ * 与 src/{core,components,views,WorkbenchPanel.js}，如需切回把下面 SOURCES 换回原清单。
  */
-const SOURCES = [
+const SOURCES = ['src/v4/constants.js', 'src/v4/api.js', 'src/v4/Panel.js', 'src/v4/index.js']
+
+/** 原版三栏布局的模块清单（保留备查；差异开关见 tools/build-client.mjs 历史）。 */
+const LEGACY_SOURCES = [
   'src/core/constants.js',
   'src/core/theme.js',
   'src/core/api.js',
@@ -42,8 +48,6 @@ const SOURCES = [
   'src/components/RunConsole.js',
   'src/components/Toast.js',
   'src/components/Charts.js',
-  // 研究目标编辑器（八层假设审计 + 好问题卡）。漏加这两条会让 bundle 缺少实现，
-  // 运行时点开目标卡直接报错。
   'src/core/goal-skills.js',
   'src/components/GoalCardView.js',
   'src/views/ResultsView.js',
