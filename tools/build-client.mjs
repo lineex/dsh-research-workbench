@@ -18,19 +18,14 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 
 /**
- * 模块清单与构建顺序（v4 自动驾驶面板）。
+ * 模块清单与构建顺序（三栏工作台 + AI 分步推进）。
  *
- * 装配「想法 / 任务 / 结果 / 目标」四页签面板。它注册为**独立主面板**
- * （key=research-workbench），不接管宿主框架 —— 原生的「对话」面板仍是默认视图，
- * 技能与指令照常叠加使用；需要看项目进度时从侧栏切到工作台。
- *
- * GitHub 原版三栏界面（鱼骨主线 + 嵌入式会话 + 结果面板）源码保留在 src/legacy/
- * 与 src/{core,components,views,WorkbenchPanel.js}，如需切回把下面 SOURCES 换回原清单。
+ * 面板 = 仓库原有三栏布局：左栏项目目标与主支/分支树，中栏分支工作区，
+ * 右栏结果面板（产物 / 文献 / 待拍板），底栏分支清单与全景骨架。
+ * AI 分步推进由宿主侧的 rdw_* 工具 + 编排提示段驱动（lib/v4/），
+ * 与面板共用同一套 engine，所以界面上看到的和 AI 推进的是同一份项目状态。
  */
-const SOURCES = ['src/v4/constants.js', 'src/v4/api.js', 'src/v4/Panel.js', 'src/v4/index.js']
-
-/** 原版三栏布局的模块清单（保留备查；差异开关见 tools/build-client.mjs 历史）。 */
-const LEGACY_SOURCES = [
+const SOURCES = [
   'src/core/constants.js',
   'src/core/theme.js',
   'src/core/api.js',
@@ -48,6 +43,8 @@ const LEGACY_SOURCES = [
   'src/components/RunConsole.js',
   'src/components/Toast.js',
   'src/components/Charts.js',
+  // 研究目标编辑器（八层假设审计 + 好问题卡）。漏加会让 bundle 缺少实现，
+  // 运行时点开目标卡直接报错。
   'src/core/goal-skills.js',
   'src/components/GoalCardView.js',
   'src/views/ResultsView.js',
@@ -65,6 +62,9 @@ const LEGACY_SOURCES = [
   'src/WorkbenchPanel.js',
   'src/index.js',
 ]
+
+/** v4 四页签托盘面板（想法/任务/结果/目标），保留备查，一行可切。 */
+const TRAY_SOURCES = ['src/v4/constants.js', 'src/v4/api.js', 'src/v4/Panel.js', 'src/v4/index.js']
 
 /**
  * 去掉模块化语法：import 行与 export 关键字（拼进同一 factory 作用域）。
