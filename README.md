@@ -153,3 +153,27 @@ npm run verify:legacy    # v3 旧门禁已归档到 verify/legacy/（随 src/leg
 ## License
 
 MIT
+
+## 界面（沿用 GitHub 原版）
+
+工作台界面就是仓库里原本那套「研究项目工作台」三栏布局，没有改动：
+
+- **左栏**：项目目标卡 + 主支/分支树（鱼骨主线，可点分支切换、AI 创建、新建分支）
+- **中栏**：分支会话舞台（原生对话节点嵌在这里，可注入上文、AI 自动建分支）
+- **右栏**：结果面板（本任务产物、本分支文献、需要你拍板/处理、主支里程碑）
+- **底栏**：分支清单与全景骨架（Ishikawa 全景）
+- **顶栏**：跳转项目/分支、阻塞与待拍板计数、项目总览、主智能体、进度
+
+本次只修了它在本机 DSH 上「进不去」的问题，界面本身未重做：
+
+1. `src/index.js` 的 `inject` 去掉了不存在的 `desktopWorkbenches`（那是外部插件
+   dsh-desktop-workbenches 的服务，本机 DSH 内置包里没有）。声明成必需依赖会让
+   Cordis 永远等待，`apply()` 一次都不执行 → 侧栏没有入口。
+2. `apply()` 里读取可选服务改为逐个 try。Cordis 的 ctx 是代理，读未 inject 的服务
+   会抛 `cannot get property "..." without inject`，原先裸读 `ctx.desktopWorkbenches`
+   直接让整个 apply 中断，后面的槽位注册全部不执行。
+3. `package.json` 的 `dsh.client.inject` 从 `dsh-desktop-workbenches` 改为本机真实存在
+   的 `@deepseek-ai/dsh-client-ui-slots` / `dsh-client-locale` / `dsh-client-modules`。
+
+v4 自动驾驶托盘面板（想法/任务/结果/目标四页签）的源码保留在 `src/v4/`，未参与打包；
+需要时可以改 `tools/build-client.mjs` 的 SOURCES 切回去。

@@ -18,17 +18,48 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 
 /**
- * 模块清单与构建顺序（v4 自动驾驶）。
+ * 模块清单与构建顺序（沿用 GitHub 原版三栏布局）。
  *
- * v4 只装配「想法 / 任务 / 结果」三页签面板 + 原生对话分栏；
- * v3 的工程视图（Fishbone/DAG/Handoff/ProjectsHub…）不再打包，
- * 源码保留在 src/legacy/ 供查阅与回退，不影响产物大小。
+ * 这是 dsh-research-workbench 原本的界面：鱼骨主线 + 分支树 + 嵌入式原生会话 +
+ * 结果/交接/DAG/项目总览等工程视图。v4 自动驾驶的托盘面板代码保留在 src/v4/
+ * 供以后启用，但不参与本次打包。
  */
 const SOURCES = [
-  'src/v4/constants.js',
-  'src/v4/api.js',
-  'src/v4/Panel.js',
-  'src/v4/index.js',
+  'src/core/constants.js',
+  'src/core/theme.js',
+  'src/core/api.js',
+  'src/components/StatusBadge.js',
+  'src/components/ContextMenu.js',
+  'src/components/ThemePicker.js',
+  'src/components/Header.js',
+  'src/components/CommandBar.js',
+  'src/components/ProjectBar.js',
+  'src/components/StatCards.js',
+  'src/components/ReasonDialog.js',
+  'src/components/FishboneDialogs.js',
+  'src/components/HandoffTable.js',
+  'src/components/IssueList.js',
+  'src/components/RunConsole.js',
+  'src/components/Toast.js',
+  'src/components/Charts.js',
+  // 研究目标编辑器（八层假设审计 + 好问题卡）。漏加这两条会让 bundle 缺少实现，
+  // 运行时点开目标卡直接报错。
+  'src/core/goal-skills.js',
+  'src/components/GoalCardView.js',
+  'src/views/ResultsView.js',
+  'src/views/OverviewView.js',
+  'src/views/DagView.js',
+  'src/views/HandoffsView.js',
+  'src/views/ControlView.js',
+  'src/views/ContentView.js',
+  'src/views/FishboneView.js',
+  'src/views/LeaderLogView.js',
+  'src/views/BranchSessionView.js',
+  'src/views/NetworkView.js',
+  'src/views/EngineeringView.js',
+  'src/views/ProjectsHubView.js',
+  'src/WorkbenchPanel.js',
+  'src/index.js',
 ]
 
 /**
