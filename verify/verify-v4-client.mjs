@@ -8,7 +8,7 @@
  *   B. 注册契约：customFrame:false + 标准分栏（对话由宿主原生渲染）
  *   C. 面板渲染：三页签、空态、项目条、原生对话不内嵌
  *   D. 交互：记想法 → POST /v4/idea；满意 → POST /v4/confirm；执行分支 → POST /v4/run-branch
- *   E. 降级：无 desktopWorkbenches → 旧槽位；宿主无会话能力 → 提示走子代理
+ *   E. 降级：无 slots / 无会话能力 / 无工具能力时的安全降级
  *
  * 用法：node verify/verify-v4-client.mjs
  */
@@ -213,32 +213,118 @@ check(factories.length === 1, 'factory 注册 1 次', `factory 注册次数异�
 const React = makeReactShim()
 const plugin = factories[0](() => React)
 check(plugin && plugin.name === 'dsh-research-workbench', '插件 name 正确', '插件 name 错误')
-check(Array.isArray(plugin.inject) && plugin.inject.includes('desktopWorkbenches'), 'inject 含 desktopWorkbenches', 'inject 配置错误')
+
+/**
+ * 回归：绝不能把本机不存在的服务写进 inject。
+ *
+ * 真机故障：v4 早期版本声明 `inject: ['desktopWorkbenches', 'slots']`，
+ * 但 `desktopWorkbenches` 由外部插件 dsh-desktop-workbenches 提供，本机 DSH
+ * 内置包里 0 命中 —— Cordis 永远等不到该服务，apply() 从不执行，工作台不出现。
+ * 这里锁死 inject 只能是本机真实存在的客户端服务。
+ */
+const ALLOWED_INJECT = ['slots', 'theme', 'locale', 'shortcuts', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'modules', 'remote']
+const injectList = Array.isArray(plugin.inject) ? plugin.inject : []
+check(injectList.includes('slots'), 'inject 含 slots（标准槽位注册表）', `inject 缺 slots：${JSON.stringify(injectList)}`)
+check(
+  !injectList.includes('desktopWorkbenches'),
+  'inject 不含不存在的 desktopWorkbenches',
+  'inject 仍声明 desktopWorkbenches（会导致插件永不激活）',
+)
+check(
+  injectList.every((name) => ALLOWED_INJECT.includes(name)),
+  `inject 全部是本机真实服务（${injectList.join(', ')}）`,
+  `inject 含未知服务：${injectList.filter((n) => !ALLOWED_INJECT.includes(n)).join(', ')}`,
+)
+
+/* ------------------------------------------- B. 注册（标准 Web Client 槽位） */
+
+console.log('\n== B. 注册契约（sidebar.panellist + main）==')
 
 const registrations = []
-const desktopCtx = {
-  desktopWorkbenches: {
+const slotCtx = {
+  effect(fn) {
+    fn()
+  },
+  slots: {
+    inject(key, callback) {
+      registrations.push({ hookedSlot: key })
+      callback()
+      return () => {}
+    },
     register(options, component) {
       registrations.push({ options, component })
       return () => {}
     },
   },
-  effect(fn) {
-    fn()
-  },
 }
-plugin.apply(desktopCtx)
-check(registrations.length === 1, '调用 desktopWorkbenches.register 1 次', `注册次数异常：${registrations.length}`)
+plugin.apply(slotCtx)
 
-const { options, component } = registrations[0] || {}
-check(options && options.customFrame === false, 'customFrame = false（右侧留给原生对话）', `customFrame 错误：${options && options.customFrame}`)
+const hooks = registrations.filter((entry) => entry.hookedSlot)
+const regs = registrations.filter((entry) => entry.options)
 check(
-  options && options.layout && options.layout.businessSide === 'left' && options.layout.businessWidth >= 0.25 && options.layout.businessWidth <= 0.7,
-  `标准分栏配置合法（${options && options.layout && options.layout.businessSide} ${options && options.layout && options.layout.businessWidth}）`,
-  '分栏配置不合法',
+  hooks.some((entry) => entry.hookedSlot === 'sidebar.panellist'),
+  '注入 sidebar.panellist（侧栏图标槽）',
+  `未注入 sidebar.panellist：${hooks.map((h) => h.hookedSlot).join(',')}`,
 )
-check(typeof options.repository === 'string' && options.repository.includes('dsh-research-workbench'), 'repository 身份正确', 'repository 缺失')
-check(typeof component === 'function', '注册了面板组件', '未注册面板组件')
+check(
+  hooks.some((entry) => entry.hookedSlot === 'main'),
+  '注入 main（中央主面板槽）',
+  `未注入 main：${hooks.map((h) => h.hookedSlot).join(',')}`,
+)
+check(regs.length === 2, `注册 2 个槽位条目（${regs.length}）`, `注册条目数异常：${regs.length}`)
+
+const sidebarReg = regs.find((entry) => entry.options.name === 'sidebar.panellist')
+const mainReg = regs.find((entry) => entry.options.name === 'main')
+check(Boolean(sidebarReg), '注册了 sidebar.panellist 条目', '缺 sidebar.panellist 注册')
+check(Boolean(mainReg), '注册了 main 条目', '缺 main 注册')
+check(
+  sidebarReg && sidebarReg.options.id === 'research-workbench',
+  '侧栏图标 id = research-workbench',
+  `侧栏 id 错误：${sidebarReg && sidebarReg.options.id}`,
+)
+check(
+  sidebarReg && typeof sidebarReg.options.order === 'number' && typeof sidebarReg.options.label === 'function',
+  '侧栏条目带 order 与 label',
+  '侧栏条目元数据不全',
+)
+// 关键：main 面板的 key 必须与侧栏 id 一致，否则点击图标切不到面板
+check(
+  mainReg && mainReg.options.key === sidebarReg.options.id,
+  'main 面板 key 与侧栏图标 id 一致（点图标能切到面板）',
+  `key 不一致：main=${mainReg && mainReg.options.key} sidebar=${sidebarReg && sidebarReg.options.id}`,
+)
+check(
+  mainReg && mainReg.options.key !== 'conversation',
+  'main 面板 key 不是 conversation（不抢占原生对话）',
+  'main 面板占用了 conversation key',
+)
+check(typeof mainReg.component === 'function' && typeof sidebarReg.component === 'function', '两个槽位都注册了组件', '缺组件')
+
+const registeredMain = mainReg.component
+const IconComponent = sidebarReg.component
+check(typeof IconComponent === 'function', '侧栏图标是组件', '侧栏图标不是组件')
+
+/**
+ * main 面板注册的是包装层（铺满 + 注入主题样式），真正的面板组件在它的 children 里。
+ * 渲染断言要穿过这层拿内层面板，否则测到的只是外壳。
+ *
+ * 注意：这里不重置 hook 状态 —— 挂载/重渲染由调用方用 React.__mount / __rerender 控制，
+ * 否则页签切换这类依赖状态的断言会失效。
+ */
+const component = (props) => {
+  const outer = registeredMain(props)
+  const innerEl = (outer && outer.children ? outer.children : []).find((child) => child && typeof child.type === 'function')
+  return innerEl ? innerEl.type(innerEl.props) : outer
+}
+{
+  React.__mount()
+  const iconTree = IconComponent({ size: 20, active: false })
+  check(
+    iconTree && iconTree.type === 'svg' && iconTree.props.width === 20,
+    '侧栏图标按槽位传入的 size 渲染',
+    `图标尺寸未跟随 size：${iconTree && iconTree.props && iconTree.props.width}`,
+  )
+}
 
 /* ---------------------------------------------------------------- C. 渲染 */
 
@@ -499,7 +585,38 @@ const legacyCtx = {
   },
 }
 plugin.apply(legacyCtx)
-check(legacyRegistrations.length >= 2, '无 desktopWorkbenches 时退回旧槽位注册', `旧槽位注册次数异常：${legacyRegistrations.length}`)
+check(legacyRegistrations.length >= 2, '最小 slots 实现下仍能注册 2 个槽位', `槽位注册次数异常：${legacyRegistrations.length}`)
+
+// 宿主完全没有 slots 服务：apply 必须安全返回，不得抛异常
+{
+  let threw = false
+  try {
+    plugin.apply({})
+  } catch {
+    threw = true
+  }
+  check(!threw, '无 slots 服务时 apply 不抛异常（安全降级）', '无 slots 时 apply 抛异常')
+}
+
+// slots 存在但缺 register：也不能崩
+{
+  let threw = false
+  try {
+    plugin.apply({
+      effect(fn) {
+        fn()
+      },
+      slots: {
+        inject(_name, fn) {
+          fn()
+        },
+      },
+    })
+  } catch {
+    threw = true
+  }
+  check(!threw, 'slots 缺 register 时安全降级', 'slots 不完整时 apply 抛异常')
+}
 
 const degraded = await renderWithFeed(demoFeed, { tools: false, systemPrompt: false, sessionController: false })
 const degradedText = flatten(degraded.tree).join(' | ')

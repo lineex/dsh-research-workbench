@@ -22,7 +22,7 @@ import * as engine from '../lib/v4/engine.mjs'
 import { TOOL_NAMES, registerTools } from '../lib/v4/tools.mjs'
 import { PROMPT_TEXT, SECTION_NAME, registerPrompt } from '../lib/v4/prompt.mjs'
 import { handleV4, capability } from '../lib/v4/http.mjs'
-import { canRunInSession, clearRuns, viewRun } from '../lib/v4/sessions.mjs'
+import { canRunInSession, clearRuns, recordCapability, viewRun } from '../lib/v4/sessions.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BUNDLE = path.resolve(HERE, '..')
@@ -573,6 +573,23 @@ try {
 }
 check(!capThrew, 'capability() 面对抛异常的 ctx 不崩', 'capability() 被 ctx 抛错打断')
 check(capValue && capValue.tools === false && capValue.systemPrompt === false, '服务读取抛错时上报 false', `能力上报错误：${JSON.stringify(capValue)}`)
+
+/**
+ * 真机踩坑回归：HTTP 路由拿到的是插件自身 ctx，读 tools/systemPrompt 必然抛
+ * "without inject"。只靠探测会让面板误报「宿主未提供工具」，而工具其实已注册。
+ * host.js 在注册成功时用 recordCapability 记下事实，capability() 必须回落到它。
+ */
+recordCapability('tools', true)
+recordCapability('systemPrompt', true)
+recordCapability('sessionController', true)
+const capRecorded = capability(throwingCtx)
+check(capRecorded.tools === true, '注册记录可覆盖探测失败（tools）', 'tools 能力未回落到注册记录')
+check(capRecorded.systemPrompt === true, '注册记录可覆盖探测失败（systemPrompt）', 'systemPrompt 能力未回落到注册记录')
+check(capRecorded.sessionController === true, '注册记录可覆盖探测失败（sessionController）', 'sessionController 能力未回落到注册记录')
+recordCapability('tools', false)
+recordCapability('systemPrompt', false)
+recordCapability('sessionController', false)
+check(capability(throwingCtx).tools === false, '记录清除后不再误报', '能力记录清除失败')
 
 /** 模拟一个可用的 sessionController：create→prompt→wait 全链路。 */
 const mockSessionCtx = {
