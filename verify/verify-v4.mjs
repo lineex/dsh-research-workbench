@@ -379,10 +379,20 @@ const litBadKey = await litTool.execute({ root: projectG, action: 'mount', modul
 check(litBadKey.ok === false && litBadKey.code === 'E_PARAM', '非法条目 key -> E_PARAM', `非法 key 未拦截：${litBadKey && litBadKey.code}`)
 
 const litNoZotero = await litTool.execute({ root: projectG, action: 'search', query: 'phosphatemia' }, {})
+/**
+ * 本机 Zotero 可能已启动，因此这里只断言「两种结果都必须是结构化的」：
+ *   - 未运行 → { ok:false, code:'E_ZOTERO', hint }
+ *   - 已运行 → { ok:true, items:[...] }
+ * 二者都算通过；只有「既不成功也不是结构化错误」才是回归。
+ * （旧断言假定 Zotero 必然未启动，在装了 Zotero 的机器上会误报失败。）
+ */
+const zoteroUnavailable =
+  litNoZotero.ok === false && litNoZotero.code === 'E_ZOTERO' && String(litNoZotero.hint || '').length > 0
+const zoteroAvailable = litNoZotero.ok === true && Array.isArray(litNoZotero.items)
 check(
-  litNoZotero.ok === false && litNoZotero.code === 'E_ZOTERO' && String(litNoZotero.hint).length > 0,
-  'Zotero 未启动时返回可执行提示（E_ZOTERO + hint）',
-  `Zotero 不可用未结构化：${JSON.stringify(litNoZotero).slice(0, 160)}`,
+  zoteroUnavailable || zoteroAvailable,
+  zoteroAvailable ? 'Zotero 已启动时返回结构化题录' : 'Zotero 未启动时返回可执行提示（E_ZOTERO + hint）',
+  `Zotero 结果未结构化：${JSON.stringify(litNoZotero).slice(0, 160)}`,
 )
 
 /* ---------------------------------------------------------------- D. 提示段 */

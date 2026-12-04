@@ -93,7 +93,13 @@ const ck = (cond, msg) => {
   if (!cond) fails += 1
 }
 ck(!threw, '对未 inject 的 ctx 读服务不得让 apply 抛错' + (threw ? `（${threw.message}）` : ''))
-ck(JSON.stringify(plugin.inject) === '["slots"]', `inject 只声明 slots（实际 ${JSON.stringify(plugin.inject)}）`)
+ck(
+  JSON.stringify(plugin.inject) === '["slots","sessions","uiWorkspace"]',
+  `inject 声明真实客户端服务（实际 ${JSON.stringify(plugin.inject)}）`,
+)
+// 中栏每个节点一个独立会话依赖这两个服务；缺一格就会静默回退到主会话（会话不同步）。
+ck(plugin.inject.includes('sessions'), 'inject 含 sessions（建会话）')
+ck(plugin.inject.includes('uiWorkspace'), 'inject 含 uiWorkspace（切主视图）')
 ck(regs.includes('hook:sidebar.panellist'), '注册了 sidebar.panellist（侧栏入口）')
 ck(regs.includes('hook:main'), '注册了 main（中央面板）')
 ck(regs.some((r) => r.startsWith('reg:sidebar.panellist')), 'sidebar.panellist 有实际条目')
