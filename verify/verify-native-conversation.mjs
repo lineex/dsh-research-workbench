@@ -69,30 +69,30 @@ for (const effect of withRenderer.effects) effect()
 
 const mainEntry = withRenderer.registered.find((item) => item.entry.name === 'main')
 assert.ok(mainEntry, '应注册 main 面板')
-/**
- * 单一事实来源：中栏只渲染「宿主当前会话」（session-maybe）。
- * 点节点改由 uiWorkspace.openSession 切宿主会话，中栏自动跟随，
- * 不再有「面板自己 retain」与「切宿主会话」两条并行事实来源。
- */
+assert.ok(mainEntry.entry.children?.['workbench.conversation'], 'main 面板应声明 workbench.conversation 子槽位')
+assert.equal(
+  mainEntry.entry.children['workbench.conversation'].scope,
+  'session',
+  '原生会话子槽位必须是显式 session（面板自己 retain 引用后由 SessionProvider 绑定）',
+)
+// 回退槽位：节点还没绑会话时也必须能渲染原生会话，绝不让窗口消失。
 assert.ok(
   mainEntry.entry.children?.['workbench.conversation.current'],
-  'main 面板必须声明「当前会话」子槽位（中栏唯一渲染入口）',
+  'main 面板必须同时声明「当前会话」回退槽位，避免原生会话窗口消失',
 )
 assert.equal(
   mainEntry.entry.children['workbench.conversation.current'].scope,
   'session-maybe',
-  '中栏槽位必须是 session-maybe（跟随宿主当前会话）',
-)
-assert.equal(
-  mainEntry.entry.children['workbench.conversation'],
-  undefined,
-  '不应再声明显式绑定的 conversation 槽位（会造成会话不同步）',
+  '回退槽位必须是 session-maybe（绑定宿主当前会话）',
 )
 
 const fallbackEntry = withRenderer.registered.find((item) => item.entry.name === 'workbench.conversation.current')
-assert.ok(fallbackEntry, '必须为当前会话槽位注册渲染器')
-assert.equal(typeof fallbackEntry.component, 'function', '原生会话条目必须是组件')
+assert.ok(fallbackEntry, '必须为回退槽位注册渲染器')
 assert.equal(mainEntry.entry.scope, 'session-maybe', '面板自身需要 session-maybe 才能读当前会话')
+
+const nativeEntry = withRenderer.registered.find((item) => item.entry.name === 'workbench.conversation')
+assert.ok(nativeEntry, '应注册 workbench.conversation 渲染条目')
+assert.equal(typeof nativeEntry.component, 'function', '原生会话条目必须是组件')
 
 /* ------------------- 2. 缺 session 适配器时必须降级而非整体失败 ------------------- */
 
@@ -172,8 +172,8 @@ assert.match(
 )
 assert.match(
   panelSource,
-  /renderSlot\('workbench\.conversation\.current'/,
-  '面板必须渲染自己声明的「当前会话」子槽位（中栏唯一渲染入口）',
+  /renderSlot\('workbench\.conversation'/,
+  '面板必须渲染自己声明的 workbench.conversation 子槽位',
 )
 
 console.log(

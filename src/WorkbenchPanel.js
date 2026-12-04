@@ -442,16 +442,15 @@ export function createWorkbenchPanel(React) {
     const rootPath = (project && project.root) || String(projectInput || '').trim()
 
     /**
-     * 中栏原生会话 —— 单一事实来源：**宿主的「当前会话」**。
+     * 当前选中节点对应的会话引用（SessionReference）。
      *
-     * 前一版用「面板 retain 节点会话 + SessionProvider 显式绑定」，
-     * 同时点节点又去切宿主会话，两条并行事实来源 → 会话不同步。
-     *
-     * 现在只保留一条链路：
-     *   点节点 → ensureNodeSession（复用/新建 + 注入递归上下文 + 落盘绑定）
-     *          → uiWorkspace.openSession(sessionId) 切宿主当前会话
-     *   中栏   → 渲染 session-maybe 槽位，永远跟随宿主当前会话
+     * 工作台会顶替 Conversation，`session-maybe` 拿不到当前会话，
+     * 所以中栏必须自己 retain 选中节点的会话，交给 SessionProvider 显式绑定。
+     * 切换节点/项目时释放旧引用，避免一直占着上一个会话的历史流。
      */
+    const [activeSessionReference, setActiveSessionReference] = React.useState(null)
+    /** 正在自动建会话的节点键，防止 effect 重放导致重复新建。 */
+    const creatingNodeRef = React.useRef(new Set())
     const selectedNodeKey = React.useMemo(() => {
       if (selectedRib && selectedModule) return `branch:${selectedModule}/${selectedRib}`
       if (selectedModule === '__goal__') return 'goal'
@@ -459,16 +458,128 @@ export function createWorkbenchPanel(React) {
       return ''
     }, [selectedRib, selectedModule])
 
+    React.useEffect(() => {
+      const bridge = typeof injected !== 'undefined' && injected ? injected.sessionBridge : null
+      const targetRoot = String(rootPath || '').trim()
+      // 没有明确选中节点时，默认落到「研究目标」——中栏永远有一个原生会话窗口，
+      // 而不是空着或消失。
+      const nodeKey = selectedNodeKey || (targetRoot ? 'goal' : '')
+      if (!nodeKey || !targetRoot || !bridge || typeof bridge.retainSession !== 'function') {
+        setActiveSessionReference(null)
+        return undefined
+      }
+      let cancelled = false
+      let reference = null
+      setActiveSessionReference(null)
+      ;(async () => {
+        try {
+          const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
+          if (cancelled) return
+          let sessionId = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
+
+          /**
+           * 没有绑定 → **必须新建一个带递归上下文的新原生会话**，
+           * 不能消失、也不能拿别的会话顶替。
+           *
+           * 新建流程（ensureNodeSession）：建会话 → 注入递归上下文 → 落盘绑定。
+           * creatingRef 防止同一节点被并发重复创建（effect 重放 / 快速切换）。
+           */
+          if (!sessionId) {
+            if (creatingNodeRef.current.has(nodeKey)) return
+            creatingNodeRef.current.add(nodeKey)
+            try {
+              const lineage = await fetchNodeLineage(targetRoot, nodeKey).catch(() => null)
+              if (cancelled) return
+              const contextText = lineage && lineage.ok && lineage.prompt ? lineage.prompt : ''
+              const created = await ensureNodeSession(bridge, {
+                key: nodeKey,
+                cwd: targetRoot,
+                lookupBinding: async (k) => {
+                  const hit = await postRibOp({ project: targetRoot, op: 'session-get', key: k })
+                  return hit && hit.ok && typeof hit.sessionId === 'string' && hit.sessionId ? hit.sessionId : null
+                },
+                saveBinding: async (k, id) => {
+                  await postRibOp({ project: targetRoot, op: 'session-bind', key: k, sessionId: id })
+                },
+                buildContext: async () => contextText,
+              })
+              sessionId = created && created.sessionId ? created.sessionId : ''
+              if (!cancelled && sessionId) {
+                setToast(
+                  created.injected
+                    ? '已为该节点新建原生会话，并注入递归分支上下文'
+                    : '已为该节点新建原生会话；递归上下文注入未成功，可点该节点重试',
+                )
+              }
+            } finally {
+              creatingNodeRef.current.delete(nodeKey)
+            }
+          }
+
+          if (cancelled || !sessionId) return
+          reference = bridge.retainSession(sessionId)
+          if (cancelled) {
+            bridge.releaseSession(reference)
+            return
+          }
+          if (reference) setActiveSessionReference(reference)
+        } catch {
+          /* 后端不可用：conversationNode 会回退到「当前会话」，窗口不会消失 */
+        }
+      })()
+      return () => {
+        cancelled = true
+        if (reference) bridge.releaseSession(reference)
+        setActiveSessionReference(null)
+      }
+    }, [selectedNodeKey, rootPath, injected])
+
+    /**
+     * 中栏原生会话节点。
+     *
+     * 关键：工作台是全局 `main` 面板，打开它会顶替 Conversation。
+     * 这时 `session-maybe` 的「当前会话」不可靠，中栏会话会空白
+     * （用户反馈的「中间栏没有同步显示对应会话内容」）。
+     *
+     * 因此照官方 ui-subagent 的嵌入式做法：
+     *   sessions.retain(节点会话id) → SessionReference
+     *   → <SessionProvider session={reference}>{renderSlot('workbench.conversation')}</SessionProvider>
+     * 槽位在 index.js 声明为 `scope: 'session'`，必须由外层显式给绑定。
+     */
     const conversationNode = React.useMemo(() => {
       if (injectedConversationNode) return injectedConversationNode
       const renderSlot = injected.renderSlot
       if (typeof renderSlot !== 'function') return null
+
+      /**
+       * ① 优先：显式绑定该节点的会话。
+       * 只有拿到 SessionReference 且宿主给了 SessionProvider 才渲染 session 作用域槽位；
+       * 否则渲染器会在装配期抛错（缺 scope binding），那是上一版把窗口弄丢的原因之一。
+       */
+      const SessionProvider = injected.SessionProvider
+      if (activeSessionReference && SessionProvider) {
+        try {
+          const slot = renderSlot('workbench.conversation', {})
+          if (slot) {
+            return React.createElement(SessionProvider, { session: activeSessionReference }, slot)
+          }
+        } catch {
+          /* 落到 ② 回退 */
+        }
+      }
+
+      /**
+       * ② 回退：渲染「宿主当前会话」的嵌入式原生对话。
+       *
+       * 这是必须保留的兜底——节点还没绑定会话、或宿主不支持 retain 时，
+       * 中栏仍然是一个可以正常输入的原生会话窗口，绝不会变成空白/消失。
+       */
       try {
         return renderSlot('workbench.conversation.current', {})
       } catch {
         return null
       }
-    }, [injectedConversationNode, injected.renderSlot])
+    }, [injectedConversationNode, injected.renderSlot, injected.SessionProvider, activeSessionReference])
     const currentRootRef = React.useRef(rootPath)
     const renderedRootRef = React.useRef(rootPath)
     const cleanedProjectContextRef = React.useRef(rootPath)
@@ -4375,7 +4486,7 @@ export function createWorkbenchPanel(React) {
        * 就把已经渲染好的原生会话判成「未连接」——那会把窗口整块换成引导页，
        * 也就是用户报的「原生会话窗口不见了」。
        */
-      if (!hostService) return Boolean(conversationNode)
+      if (!hostService) return Boolean(activeSessionReference || conversationNode)
       if (!hostService || !hostSessionId) return false
       const myId = getWorkbenchId()
       try {
@@ -4513,18 +4624,28 @@ export function createWorkbenchPanel(React) {
             projectContextVersion.current === contextVersion &&
             sameProjectRoot(currentRootRef.current, targetRoot)
           try {
-            const result = await ensureNodeSession(bridge, {
-              key: normalized,
-              cwd: targetRoot,
-              lookupBinding: async (nodeKey) => {
-                const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
-                return got && got.ok && got.sessionId ? got.sessionId : null
-              },
-              saveBinding: async (nodeKey, sessionId) => {
-                await postRibOp({ project: targetRoot, op: 'session-bind', key: nodeKey, sessionId })
-              },
-              buildContext: async () => (typeof options.contextText === 'string' ? options.contextText : ''),
-            })
+            // 与「选中节点自动绑定」effect 共用同一个在建标记：避免两边同时新建。
+            if (creatingNodeRef.current.has(normalized)) return null
+            creatingNodeRef.current.add(normalized)
+            let result = null
+            try {
+              result = await ensureNodeSession(bridge, {
+                key: normalized,
+                cwd: targetRoot,
+                // 不切换宿主主面板：openSession 会把工作台顶掉，中栏靠 SessionProvider 绑定。
+                switchView: false,
+                lookupBinding: async (nodeKey) => {
+                  const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
+                  return got && got.ok && got.sessionId ? got.sessionId : null
+                },
+                saveBinding: async (nodeKey, sessionId) => {
+                  await postRibOp({ project: targetRoot, op: 'session-bind', key: nodeKey, sessionId })
+                },
+                buildContext: async () => (typeof options.contextText === 'string' ? options.contextText : ''),
+              })
+            } finally {
+              creatingNodeRef.current.delete(normalized)
+            }
             if (!isStillCurrent()) return null
             refreshHostSession()
 

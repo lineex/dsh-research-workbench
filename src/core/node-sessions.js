@@ -301,6 +301,13 @@ export async function ensureNodeSession(bridge, options) {
     /* 落盘失败不阻断本次使用 */
   }
 
-  const opened = await bridge.openSession(sessionId).catch(() => false)
+  // 是否把主视图切到该会话。
+  //
+  // ⚠ 默认关闭：`uiWorkspace.openSession()` 内部会 `layout.selectPanel(null)`，
+  // 把主面板切回原生 Conversation —— 工作台（全局 main 面板）会被顶掉。
+  // 工作台内的中栏用 SessionProvider 显式绑定，不需要也不应该切主面板；
+  // 只有在确实要离开工作台、回到原生会话时才显式传 switchView: true。
+  const wantSwitch = opts.switchView === true
+  const opened = wantSwitch ? await bridge.openSession(sessionId).catch(() => false) : false
   return { sessionId, created: true, injected, opened: Boolean(opened) }
 }

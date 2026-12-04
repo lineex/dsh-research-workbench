@@ -293,6 +293,40 @@ await assert.rejects(
   assert.equal(noRetain.retainSession('s'), null, '宿主不支持 retain 时必须返回 null 而不是抛错')
 }
 
+/* ---- 13. 默认不得切宿主主面板（openSession 会顶掉工作台） ---- */
+
+{
+  const ctx = fakeSessions({ created: 'sess-noswitch' })
+  const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
+  const created = await ensureNodeSession(b, {
+    key: 'branch:M10/B10-01',
+    cwd: '/project',
+    lookupBinding: async () => null,
+    saveBinding: async () => {},
+    buildContext: async () => 'ctx',
+  })
+  assert.equal(created.sessionId, 'sess-noswitch')
+  assert.deepEqual(
+    ctx.calls.opened,
+    [],
+    '默认不得调用 openSession：uiWorkspace.openSession 会 selectPanel(null) 把工作台顶掉',
+  )
+  assert.equal(created.opened, false, '默认不切主面板时应如实报告 opened=false')
+
+  const ctx2 = fakeSessions({ created: 'sess-switch' })
+  const b2 = createSessionBridge({ sessions: ctx2.sessions, uiWorkspace: ctx2.uiWorkspace })
+  const switched = await ensureNodeSession(b2, {
+    key: 'goal',
+    cwd: '/project',
+    switchView: true,
+    lookupBinding: async () => null,
+    saveBinding: async () => {},
+    buildContext: async () => 'ctx',
+  })
+  assert.deepEqual(ctx2.calls.opened, ['sess-switch'], '显式 switchView: true 时才切主面板')
+  assert.equal(switched.opened, true)
+}
+
 console.log(
   'Node session checks passed: key parity with host, goal/module/branch round-trip, reuse without re-injection, inject-before-bind ordering, failed injection still binds (no session leak), graceful degradation.',
 )
