@@ -505,19 +505,32 @@ export function createWorkbenchPanel(React) {
       if (injectedConversationNode) return injectedConversationNode
       const renderSlot = injected.renderSlot
       if (typeof renderSlot !== 'function') return null
-      let slot = null
-      try {
-        slot = renderSlot('workbench.conversation', {})
-      } catch {
-        return null
-      }
-      if (!slot) return null
+
+      /**
+       * ① 优先：显式绑定该节点的会话。
+       * 只有拿到 SessionReference 且宿主给了 SessionProvider 才渲染 session 作用域槽位；
+       * 否则渲染器会在装配期抛错（缺 scope binding），那是上一版把窗口弄丢的原因之一。
+       */
       const SessionProvider = injected.SessionProvider
-      // 没有绑定引用时不能渲染 session 作用域槽位（装配期会抛错），
-      // 交给 FishboneView 回退到「打开原生对话」引导。
-      if (!activeSessionReference || !SessionProvider) return null
+      if (activeSessionReference && SessionProvider) {
+        try {
+          const slot = renderSlot('workbench.conversation', {})
+          if (slot) {
+            return React.createElement(SessionProvider, { session: activeSessionReference }, slot)
+          }
+        } catch {
+          /* 落到 ② 回退 */
+        }
+      }
+
+      /**
+       * ② 回退：渲染「宿主当前会话」的嵌入式原生对话。
+       *
+       * 这是必须保留的兜底——节点还没绑定会话、或宿主不支持 retain 时，
+       * 中栏仍然是一个可以正常输入的原生会话窗口，绝不会变成空白/消失。
+       */
       try {
-        return React.createElement(SessionProvider, { session: activeSessionReference }, slot)
+        return renderSlot('workbench.conversation.current', {})
       } catch {
         return null
       }
@@ -4421,10 +4434,14 @@ export function createWorkbenchPanel(React) {
      * 被工作台误判为「未连接」（正是用户看到的绿色提示与未连接并存）。
      */
     const sessionBound = (() => {
-      // Web 槽位路径：中栏用本插件声明的 session-maybe 子槽位渲染当前选中会话。
-      // 这条路径下没有 desktopWorkbenches 的 sessionBindings，只要渲染槽位就位，
-      // 就以宿主当前是否有选中会话来判定，避免永远显示「未连接」。
-      if (!hostService && conversationNode) return Boolean(hostSessionId)
+      /**
+       * Web 槽位路径（无 desktopWorkbenches）：
+       * 只要中栏真的渲染出了原生会话节点，就算「已连接」。
+       * 绝不能因为宿主「主视图当前会话」为空（工作台顶替了 Conversation 时就是这样）
+       * 就把已经渲染好的原生会话判成「未连接」——那会把窗口整块换成引导页，
+       * 也就是用户报的「原生会话窗口不见了」。
+       */
+      if (!hostService) return Boolean(activeSessionReference || conversationNode)
       if (!hostService || !hostSessionId) return false
       const myId = getWorkbenchId()
       try {

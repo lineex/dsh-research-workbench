@@ -75,6 +75,19 @@ assert.equal(
   'session',
   '原生会话子槽位必须是显式 session（面板自己 retain 引用后由 SessionProvider 绑定）',
 )
+// 回退槽位：节点还没绑会话时也必须能渲染原生会话，绝不让窗口消失。
+assert.ok(
+  mainEntry.entry.children?.['workbench.conversation.current'],
+  'main 面板必须同时声明「当前会话」回退槽位，避免原生会话窗口消失',
+)
+assert.equal(
+  mainEntry.entry.children['workbench.conversation.current'].scope,
+  'session-maybe',
+  '回退槽位必须是 session-maybe（绑定宿主当前会话）',
+)
+
+const fallbackEntry = withRenderer.registered.find((item) => item.entry.name === 'workbench.conversation.current')
+assert.ok(fallbackEntry, '必须为回退槽位注册渲染器')
 assert.equal(mainEntry.entry.scope, 'session-maybe', '面板自身需要 session-maybe 才能读当前会话')
 
 const nativeEntry = withRenderer.registered.find((item) => item.entry.name === 'workbench.conversation')

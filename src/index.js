@@ -313,43 +313,74 @@ export function createClientPlugin(React) {
           // 同时让面板拿到 sessions 标准 hooks 去读「主视图当前会话」。
           scope: 'session-maybe',
           /**
-           * 中栏原生会话子槽位：`scope: 'session'`（显式绑定）。
+           * 中栏原生会话子槽位（两个，互为主备）：
            *
-           * 为什么不是 session-maybe：工作台是全局 main 面板，会顶替 Conversation，
-           * session-maybe 的「当前会话」在这时不可靠 → 中栏会话空白。
-           * 与官方 ui-subagent 一致：面板自己 retain 会话引用，
-           * 用 `<SessionProvider session={reference}>` 包住这个槽位。
+           *   - `workbench.conversation`   scope: 'session'
+           *     显式绑定：面板自己 retain「该节点的会话引用」，
+           *     用 `<SessionProvider session={reference}>` 包住，点哪个节点看哪个会话。
+           *   - `workbench.conversation.current` scope: 'session-maybe'
+           *     回退绑定：节点还没绑定会话、或 retain 不可用时，
+           *     仍然渲染「宿主当前会话」，绝不让原生会话窗口整个消失。
+           *
+           * 两个槽位都挂同一个 NativeConversationPane（渲染 conversation.content 工厂）。
            */
-          children: { 'workbench.conversation': { kind: 'single', scope: 'session' } },
+          children: {
+            'workbench.conversation': { kind: 'single', scope: 'session' },
+            'workbench.conversation.current': { kind: 'single', scope: 'session-maybe' },
+          },
         }
 
         let nativeConversationReady = false
         ctx.effect(
           () => {
+            // ① 完整结构：显式绑定 + 当前会话回退
             try {
               const dispose = registerMain(mainEntry)
               nativeConversationReady = true
               return dispose
             } catch (error) {
-              // 老宿主缺少 session 作用域适配器：降级为不带子槽位的注册。
               console.warn(
-                '[dsh-research-workbench] 原生会话子槽位不可用，中栏回退为连接引导：',
+                '[dsh-research-workbench] 显式绑定会话子槽位不可用，尝试仅保留当前会话回退：',
                 error && error.message ? error.message : error,
               )
-              return registerMain({ name: 'main', key: PANEL_KEY, inject: mainEntry.inject })
             }
+            // ② 只保留 session-maybe 回退：宿主缺 session 作用域适配器时的关键兜底，
+            //    否则中栏连「当前会话」窗口都会消失。
+            try {
+              return registerMain({
+                name: 'main',
+                key: PANEL_KEY,
+                inject: mainEntry.inject,
+                scope: 'session-maybe',
+                children: { 'workbench.conversation.current': { kind: 'single', scope: 'session-maybe' } },
+              })
+            } catch (fallbackError) {
+              console.warn(
+                '[dsh-research-workbench] 原生会话回退槽位也不可用，中栏回退为连接引导：',
+                fallbackError && fallbackError.message ? fallbackError.message : fallbackError,
+              )
+            }
+            // ③ 最旧宿主：完全不声明子槽位，至少保证面板本身能注册成功。
+            return registerMain({ name: 'main', key: PANEL_KEY, inject: mainEntry.inject })
           },
           'dsh-research-workbench: main panel',
         )
 
         // 子槽位占用者：只把 conversation.content 工厂渲染成 React 节点。
-        // 注册顺序无关紧要——只有 main 的 children 声明成功，这个 owner 才会被渲染。
+        // 显式绑定与回退绑定用同一个渲染器，保证两条路径外观/行为一致。
         ctx.effect(
           () =>
             slots.inject('workbench.conversation', () =>
               slots.register({ name: 'workbench.conversation' }, NativeConversationPane),
             ),
           'dsh-research-workbench: native conversation pane',
+        )
+        ctx.effect(
+          () =>
+            slots.inject('workbench.conversation.current', () =>
+              slots.register({ name: 'workbench.conversation.current' }, NativeConversationPane),
+            ),
+          'dsh-research-workbench: native conversation fallback pane',
         )
         ctx.effect(
           () =>
