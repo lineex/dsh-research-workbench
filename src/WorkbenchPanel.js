@@ -34,6 +34,7 @@ import {
   suggestNextModuleId,
 } from './core/constants.js'
 import { clearSavedGoalDraft, pendingGoalDraft, storeGoalDraft } from './core/goal-drafts.js'
+import { ensureNodeSession } from './core/node-sessions.js'
 import { RDW_SKELETON_CSS, RDW_THEME_CSS, RDW_THEME_PRESET_CSS, RDW_THEME_IDS } from './core/theme.js'
 import {
   fetchBranchWork,
@@ -43,6 +44,7 @@ import {
   fetchHandoff,
   fetchHealth,
   fetchLeaderLog,
+  fetchNodeLineage,
   fetchResults,
   fetchRuns,
   fetchState,
@@ -426,6 +428,14 @@ export function createWorkbenchPanel(React) {
     const alive = React.useRef(true)
     const sessionRequestId = React.useRef(0)
     const ribWorkRequestId = React.useRef(0)
+    /**
+     * 节点递归谱系缓存（key = `goal` / `module:<id>` / `branch:<mod>/<id>`）。
+     *
+     * 用 ref 而非 state：谱系只在「注入上下文提示词」时被读取，
+     * 不需要触发重渲染；放进 state 会让每次切节点都多一轮整树渲染。
+     */
+    const nodeLineageRef = React.useRef({})
+    const [nodeLineage, setNodeLineage] = React.useState(null)
     const projectContextVersion = React.useRef(0)
     const stateRequestGate = React.useRef(createRequestGeneration())
     const refreshDataRequestGate = React.useRef(createRequestGeneration())
@@ -1189,10 +1199,29 @@ export function createWorkbenchPanel(React) {
         }
         // 点主支 → 切到**这个主支自己的会话**（有历史恢复，没有就新建并注入继承链）
         if (rootPath) {
-          openSessionForNode(`module:${id}`, {
-            label: `主支 ${spine.name || id}`,
-            contextText: buildModuleContextText(id),
-          })
+          const key = `module:${id}`
+          const cached = nodeLineageRef.current[key]
+          const reveal = (lineagePrompt) => {
+            const contextText = buildModuleContextText(id, lineagePrompt)
+            return openSessionForNode(key, {
+              label: `主支 ${spine.name || id}`,
+              contextText,
+            })
+          }
+          if (cached) {
+            reveal(cached)
+          } else {
+            // 先取递归谱系：主支会话也要知道前序主支与兄弟分支的已验收结论。
+            fetchNodeLineage(rootPath, key)
+              .then((payload) => {
+                const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
+                if (lineageText) nodeLineageRef.current[key] = lineageText
+                if (alive.current) reveal(lineageText)
+              })
+              .catch(() => {
+                if (alive.current) reveal('')
+              })
+          }
         }
         return
       }
@@ -1645,11 +1674,28 @@ export function createWorkbenchPanel(React) {
       const isCurrentContext = () => alive.current && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, target)
       if (!target || !isCurrentContext()) return
       const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
-      const prompt = buildGoalDiscussionPrompt({
+      const basePrompt = buildGoalDiscussionPrompt({
         title: fishboneHead.title || (server && server.project && server.project.title) || '',
         goal: goalMeta.goal || (goalDraft.card && goalDraft.card.question) || '',
         draft: (goalDraft.card && goalDraft.card.title) || '',
       })
+      // 目标节点同样要看到「全局已验收成果」：先取谱系再注入，失败则只用基础提示词。
+      // 用 typeof 守卫：部分门禁会把本函数单独取出在沙箱里执行，
+      // 那时这些模块级符号不存在，不能因此把整段讨论流程打挂。
+      const lineageRef = typeof nodeLineageRef !== 'undefined' ? nodeLineageRef : null
+      const lineageFetcher = typeof fetchNodeLineage === 'function' ? fetchNodeLineage : null
+      const cachedGoalLineage = lineageRef ? lineageRef.current.goal : ''
+      const goalLineage = cachedGoalLineage || (lineageFetcher
+        ? await lineageFetcher(target, 'goal')
+            .then((payload) => {
+              const text = payload && payload.ok && payload.prompt ? payload.prompt : ''
+              if (text && lineageRef) lineageRef.current.goal = text
+              return text
+            })
+            .catch(() => '')
+        : '')
+      if (!isCurrentContext()) return
+      const prompt = goalLineage ? `${basePrompt}\n\n${goalLineage}` : basePrompt
       // v3.18：研究目标也绑定自己的会话——点过就恢复那轮讨论的历史，没点过才新建。
       const goalSession = await openSessionForNode('goal', {
         label: '研究目标讨论',
@@ -3173,7 +3219,7 @@ export function createWorkbenchPanel(React) {
      *
      * 不读其它主支、不读旁系分支（避免污染）。
      */
-    const buildBranchContextText = (moduleId, branchId, branchName) => {
+    const buildBranchContextText = (moduleId, branchId, branchName, lineage) => {
       const spineAll = Array.isArray(fishbone && fishbone.spine) ? fishbone.spine : []
       const idx = spineAll.findIndex((m) => m && m.id === moduleId)
       const preceding = idx > 0 ? spineAll.slice(0, idx) : []
@@ -3213,6 +3259,9 @@ export function createWorkbenchPanel(React) {
           : ['   （本分支直接从主支分出，无祖先分支）']),
         `④ 本分支任务：modules/${moduleId}/branches/${branchId}/CONTEXT.md（含同一份继承链）`,
         ``,
+        // 递归分支结果：把上级/祖先链的**已验收结论**直接给出来，而不是只给文件路径。
+        lineage ? `\n${lineage}` : `\n【递归分支结果】（尚未加载；点开本分支后会自动获取）`,
+        ``,
         `本分支与本对话一对一独立；请**按 ①→②→③ 顺序**读取全部上下文再开始推进，不要读取其它主支或旁系分支。`,
       ]
         .filter((line) => line !== undefined && line !== null)
@@ -3220,11 +3269,12 @@ export function createWorkbenchPanel(React) {
     }
 
     /** 主支独立会话的上下文：列出**该主支之前的所有主支结果** + 本主支。 */
-    const buildModuleContextText = (moduleId) => {
+    const buildModuleContextText = (moduleId, lineage) => {
       const spineAll = Array.isArray(fishbone && fishbone.spine) ? fishbone.spine : []
       const idx = spineAll.findIndex((m) => m && m.id === moduleId)
       const preceding = idx > 0 ? spineAll.slice(0, idx) : []
       const own = idx >= 0 ? spineAll[idx] : { id: moduleId, name: moduleId }
+      const cached = lineage || nodeLineageRef.current[`module:${moduleId}`]
       return [
         `【主支（研究阶段）上下文】`,
         `项目：${rootPath}（本对话与项目同目录，无需另设会话文件夹）`,
@@ -3239,6 +3289,9 @@ export function createWorkbenchPanel(React) {
         `   ${own.id} → ${
           own.stageId ? `spine/stages/${own.stageId}/DRAFT.md` : '（尚未建阶段，先建链再成稿）'
         } · 状态 ${own.stageStatus || (own.hasDraft ? 'current' : 'empty')}`,
+        ``,
+        // 递归分支结果：前序主支与兄弟分支的**已验收**结论（不是文件路径）。
+        cached ? `\n${cached}` : `\n【递归分支结果】（尚未加载；点开本主支后会自动获取）`,
         ``,
         `本主支与本对话一对一独立；请先读全部前序主支成稿，再推进本主支，不要读取后续主支。`,
       ].join('\n')
@@ -3260,11 +3313,28 @@ export function createWorkbenchPanel(React) {
               }
             })
             .catch(() => {})
-          // 切到**这根分支自己的独立会话**（有历史就恢复，没有就新建并注入继承链）
-          openSessionForNode(`branch:${rib.module}/${rib.id}`, {
-            label: `分支 ${rib.name || rib.id}`,
-            contextText: buildBranchContextText(rib.module, rib.id, rib.name),
-          })
+          // 切到**这根分支自己的独立会话**（有历史就恢复，没有就新建并注入继承链）。
+          // 先取递归谱系，让注入文本里带「上级做了什么、拿到什么结论」。
+          const key = `branch:${rib.module}/${rib.id}`
+          const cached = nodeLineageRef.current[key]
+          const reveal = (lineagePrompt) =>
+            openSessionForNode(key, {
+              label: `分支 ${rib.name || rib.id}`,
+              contextText: buildBranchContextText(rib.module, rib.id, rib.name, lineagePrompt),
+            })
+          if (cached) {
+            reveal(cached)
+          } else {
+            fetchNodeLineage(rootPath, key)
+              .then((payload) => {
+                const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
+                if (lineageText) nodeLineageRef.current[key] = lineageText
+                if (alive.current) reveal(lineageText)
+              })
+              .catch(() => {
+                if (alive.current) reveal('')
+              })
+          }
         }
         return
       }
@@ -4405,9 +4475,60 @@ export function createWorkbenchPanel(React) {
     const openSessionForNode = React.useCallback(
       async (key, options = {}) => {
         const targetRoot = String(rootPath || '').trim()
-        if (!hostService || !targetRoot) return null
+        if (!targetRoot) return null
         const normalized = typeof key === 'string' ? key.trim() : ''
         if (!normalized) return null
+
+        /**
+         * Web 槽位路径（本机 DSH）：没有 desktopWorkbenches，但有官方
+         * `sessions.create` / `uiWorkspace.openSession`。
+         * 走桥：已绑定就切过去；没绑定就新建 → 注入递归上下文 → 落盘绑定 → 切过去。
+         * 递归谱系由 host `/node-lineage` 编译，就在 options.contextText 里。
+         */
+        const bridge = typeof injected !== 'undefined' && injected ? injected.sessionBridge : null
+        if (!hostService) {
+          if (!bridge || bridge.available !== true) {
+            setToast('宿主未提供原生会话能力；请在 DSH 原生对话里继续这个节点')
+            return null
+          }
+          const contextVersion = projectContextVersion.current
+          const isStillCurrent = () =>
+            alive.current &&
+            projectContextVersion.current === contextVersion &&
+            sameProjectRoot(currentRootRef.current, targetRoot)
+          try {
+            const result = await ensureNodeSession(bridge, {
+              key: normalized,
+              cwd: targetRoot,
+              lookupBinding: async (nodeKey) => {
+                const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
+                return got && got.ok && got.sessionId ? got.sessionId : null
+              },
+              saveBinding: async (nodeKey, sessionId) => {
+                await postRibOp({ project: targetRoot, op: 'session-bind', key: nodeKey, sessionId })
+              },
+              buildContext: async () => (typeof options.contextText === 'string' ? options.contextText : ''),
+            })
+            if (!isStillCurrent()) return null
+            refreshHostSession()
+            if (result.created) {
+              setToast(
+                result.injected
+                  ? `${options.label || normalized}：已新建独立会话，递归分支结果已作为上下文下发`
+                  : `${options.label || normalized}：已新建独立会话，但上下文未注入；可再次点开重试`,
+              )
+            } else {
+              setToast(`${options.label || normalized}：已切到该节点的独立会话（历史记录已恢复）`)
+            }
+            return result.sessionId
+          } catch (problem) {
+            if (isStillCurrent()) {
+              setToast(`${options.label || normalized}：无法打开该节点会话（${networkMessage(problem)}）`)
+            }
+            return null
+          }
+        }
+
         const contextVersion = projectContextVersion.current
         const isProjectCurrent = () =>
           alive.current &&

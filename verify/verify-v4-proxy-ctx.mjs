@@ -57,9 +57,20 @@ const slotsStub = {
     return () => {}
   },
 }
-// 真机行为：读未 inject 的服务直接抛
+// 真机行为：读未 inject 的服务直接抛；但 `inject()` 是 Cordis 提供的标准
+// 可选注入 API，本身不属于「服务」，真机上可以正常调用（host.js 同款用法）。
 const ctx = new Proxy(
-  { effect(fn) { fn() } },
+  {
+    effect(fn) {
+      fn()
+    },
+    inject(_deps, callback) {
+      // 真机：依赖就绪时才回调；本桩没有 sessions/uiWorkspace，因此不回调。
+      return () => {
+        void callback
+      }
+    },
+  },
   {
     get(target, key) {
       if (key in target) return target[key]

@@ -91,6 +91,47 @@ try {
   const run = await postJson('/v4/run-branch', { project: ROOT, module: 'M40', branch: 'B40-01', task: 'x' })
   check(run.status === 200 && run.json.ok === false && run.json.code === 'E_DEGRADED', '无会话服务时 run-branch 降级')
 
+  /* ------------------- 递归分支谱系（/node-lineage） ------------------- */
+
+  const goalLineage = await getJson(`/node-lineage?project=${encodeURIComponent(ROOT)}&key=goal`)
+  check(goalLineage.status === 200 && goalLineage.json.kind === 'goal', 'GET /node-lineage goal 200')
+  check(
+    typeof goalLineage.json.prompt === 'string' && goalLineage.json.prompt.includes('研究目标'),
+    '目标谱系返回可注入提示词',
+  )
+
+  const modLineage = await getJson(`/node-lineage?project=${encodeURIComponent(ROOT)}&key=module:M40`)
+  check(modLineage.status === 200 && modLineage.json.kind === 'module', 'GET /node-lineage module 200')
+  check(
+    Array.isArray(modLineage.json.lineage?.preceding) && modLineage.json.lineage.preceding.length > 0,
+    `M40 能看到 ${modLineage.json.lineage?.preceding?.length} 条前序主支成果`,
+  )
+
+  const brLineage = await getJson(
+    `/node-lineage?project=${encodeURIComponent(ROOT)}&key=${encodeURIComponent('branch:M20/B20-02')}`,
+  )
+  check(brLineage.status === 200 && brLineage.json.kind === 'branch', 'GET /node-lineage branch 200')
+  check(
+    Array.isArray(brLineage.json.lineage?.siblings),
+    '分支谱系带本主支兄弟成果',
+  )
+  check(
+    typeof brLineage.json.lineage?.counts === 'object',
+    '分支谱系带各级计数（便于界面显示）',
+  )
+  check(
+    !JSON.stringify(brLineage.json.lineage).includes('PROVISIONAL'),
+    '谱系不得包含未验收内容',
+  )
+
+  const badKey = await getJson(`/node-lineage?project=${encodeURIComponent(ROOT)}&key=nope`)
+  check(badKey.status === 400 && badKey.json.code === 'E_PARAM', '非法节点键 -> 400 E_PARAM')
+
+  const unknownBranch = await getJson(
+    `/node-lineage?project=${encodeURIComponent(ROOT)}&key=${encodeURIComponent('branch:M20/NOPE')}`,
+  )
+  check(unknownBranch.status === 404 && unknownBranch.json.code === 'E_NOT_FOUND', '未知分支 -> 404 E_NOT_FOUND')
+
   log(fails === 0 ? '\nE2E RESULT: ALL PASSED' : `\nE2E RESULT: ${fails} FAILED`)
 } finally {
   server.close()

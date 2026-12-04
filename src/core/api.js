@@ -144,6 +144,19 @@ export async function fetchBranchWork(project, moduleId, branchId) {
   return requestJson(`${ROUTE}/branch-work${query}`)
 }
 
+/**
+ * GET /node-lineage?project=...&key=...
+ *
+ * 递归分支结果：每个节点（研究目标 / 主支 / 分支）都能看到逐级上游已验收成果。
+ * key 形如 `goal` / `module:M20` / `branch:M20/B20-03`。
+ */
+export async function fetchNodeLineage(project, key) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  const nodeKey = typeof key === 'string' ? key.trim() : ''
+  const query = `?project=${encodeURIComponent(target)}&key=${encodeURIComponent(nodeKey)}`
+  return requestJson(`${ROUTE}/node-lineage${query}`)
+}
+
 /** POST /branch-directive —— 向分支智能体下达指令或追问。 */
 export async function postBranchDirective(project, moduleId, branchId, text, by) {
   return requestJson(`${ROUTE}/branch-directive`, {

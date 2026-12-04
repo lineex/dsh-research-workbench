@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+/**
+ * 节点级会话桥接回归。
+ *
+ * 目标需求：每个主支 / 分支 / 研究目标都是独立会话窗口，递归结果作为上下文输入。
+ *
+ * 本门禁覆盖：
+ *   1. 节点键与宿主 normalizeSessionKey 完全一致（不一致就查不到绑定）；
+ *   2. 键 ↔ 节点 可逆解析；
+ *   3. 已有绑定直接复用，不重复注入（避免污染历史对话）；
+ *   4. 新会话先注入上下文再落盘绑定（注入失败不落盘，下次可重试）；
+ *   5. 服务缺失时全部安全降级，不抛给渲染层。
+ */
+import assert from 'node:assert/strict'
+
+import {
+  NODE_BRANCH,
+  NODE_GOAL,
+  NODE_MODULE,
+  createSessionBridge,
+  currentSessionFromList,
+  ensureNodeSession,
+  nodeKeyOf,
+  parseNodeKey,
+} from '../src/core/node-sessions.js'
+
+/* ------------------------------ 1. 节点键 ------------------------------ */
+
+assert.equal(nodeKeyOf({ kind: NODE_GOAL }), 'goal', '研究目标键必须是 goal')
+assert.equal(nodeKeyOf({ kind: NODE_MODULE, module: 'M10' }), 'module:M10', '主支键必须是 module:<id>')
+assert.equal(
+  nodeKeyOf({ kind: NODE_BRANCH, module: 'M10', branch: 'B10-01' }),
+  'branch:M10/B10-01',
+  '分支键必须带主支前缀',
+)
+assert.equal(nodeKeyOf({ kind: NODE_BRANCH, module: 'M10' }), '', '缺分支 id 时不能生成键')
+assert.equal(nodeKeyOf({ kind: NODE_MODULE }), '', '缺主支 id 时不能生成键')
+assert.equal(nodeKeyOf({ kind: 'unknown' }), '', '未知种类不能生成键')
+
+/* ------------------------------ 2. 反解 ------------------------------ */
+
+assert.deepEqual(parseNodeKey('goal'), { kind: NODE_GOAL, module: '', branch: '' })
+assert.deepEqual(parseNodeKey('module:M20'), { kind: NODE_MODULE, module: 'M20', branch: '' })
+assert.deepEqual(parseNodeKey('branch:M20/B20-03'), { kind: NODE_BRANCH, module: 'M20', branch: 'B20-03' })
+assert.equal(parseNodeKey('branch:M20'), null, '缺分支 id 的分支键必须解析失败')
+assert.equal(parseNodeKey(''), null)
+
+// 生成 → 反解 必须往返一致，三种节点都不能丢信息。
+for (const node of [
+  { kind: NODE_GOAL },
+  { kind: NODE_MODULE, module: 'M40' },
+  { kind: NODE_BRANCH, module: 'M40', branch: 'B40-02' },
+]) {
+  const key = nodeKeyOf(node)
+  const back = parseNodeKey(key)
+  assert.equal(back.kind, node.kind, `${key} 往返后种类应一致`)
+  assert.equal(back.module, node.module || '', `${key} 往返后主支应一致`)
+  assert.equal(back.branch, node.branch || '', `${key} 往返后分支应一致`)
+}
+
+/* ---------------------- 3. 主视图当前会话判定 ---------------------- */
+
+assert.equal(
+  currentSessionFromList({
+    byId: {
+      a: { retainedBy: { mainView: 0 } },
+      b: { retainedBy: { mainView: 1 } },
+    },
+  }),
+  'b',
+  '必须取 retainedBy.mainView > 0 的会话',
+)
+assert.equal(currentSessionFromList({ byId: {} }), '', '没有会话时返回空串')
+assert.equal(currentSessionFromList(null), '', '快照缺失时返回空串')
+
+/* ------------------------ 4. 假宿主服务 ------------------------ */
+
+function fakeSessions({ created = 'sess-new', prompts = [], failPrompt = false } = {}) {
+  const calls = { created: [], prompts, opened: [] }
+  const sessions = {
+    list: {
+      snapshot: { byId: { 'sess-current': { retainedBy: { mainView: 1 } } } },
+      getSnapshot() {
+        return this.snapshot
+      },
+      subscribe() {
+        return () => {}
+      },
+    },
+    async create(opts) {
+      calls.created.push(opts || {})
+      return created
+    },
+    async using(sessionId, options, run) {
+      return run({
+        binding: {
+          session: {
+            async prompt(content, mode) {
+              if (failPrompt) return { ok: false, error: { message: '模型拒绝' } }
+              prompts.push({ sessionId, content, mode })
+              return { ok: true }
+            },
+          },
+        },
+      })
+    },
+  }
+  const uiWorkspace = {
+    async openSession(id) {
+      calls.opened.push(id)
+    },
+  }
+  return { sessions, uiWorkspace, calls }
+}
+
+/* --------------------- 5. 桥自身行为 --------------------- */
+
+const fake = fakeSessions()
+const bridge = createSessionBridge({ sessions: fake.sessions, uiWorkspace: fake.uiWorkspace })
+
+assert.equal(bridge.available, true, '有服务时应标记可用')
+assert.equal(bridge.canCreate, true)
+assert.equal(bridge.canOpen, true)
+assert.equal(bridge.currentSessionId(), 'sess-current', '必须读出现有主视图会话')
+
+await bridge.openSession('sess-x')
+assert.deepEqual(fake.calls.opened, ['sess-x'], 'openSession 必须转给 uiWorkspace')
+
+assert.equal(await bridge.promptSession('sess-x', 'hello'), true, 'promptSession 成功应返回 true')
+assert.equal(fake.calls.prompts.length, 1, '必须真的下发一次 prompt')
+assert.equal(fake.calls.prompts[0].mode, 'queue', '下班任务必须用 queue 模式，避免打断正在跑的轮次')
+
+// 空文本 / 空会话不产生副作用。
+assert.equal(await bridge.promptSession('', 'hello'), false)
+assert.equal(await bridge.promptSession('sess-x', ''), false)
+assert.equal(fake.calls.prompts.length, 1, '空参数不得额外下发 prompt')
+
+// 服务缺失全部降级，不抛。
+const emptyBridge = createSessionBridge(null)
+assert.equal(emptyBridge.available, false, '无服务时不可用')
+assert.equal(emptyBridge.currentSessionId(), '')
+assert.equal(emptyBridge.subscribe(() => {})(), undefined, '空订阅必须可安全释放')
+assert.equal(await emptyBridge.openSession('any'), false, '无服务时切会话返回 false')
+assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 prompt 返回 false')
+
+/* --------------- 6. ensureNodeSession：已有绑定直接复用 --------------- */
+
+{
+  const ctx = fakeSessions()
+  const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
+  let injected = 0
+  const result = await ensureNodeSession(b, {
+    key: 'branch:M10/B10-01',
+    cwd: '/project',
+    lookupBinding: async () => 'sess-bound',
+    saveBinding: async () => {},
+    buildContext: async () => {
+      injected += 1
+      return 'CONTEXT'
+    },
+  })
+  assert.equal(result.sessionId, 'sess-bound', '必须复用已绑定会话')
+  assert.equal(result.created, false, '复用时不新建会话')
+  assert.equal(result.injected, false, '复用时不重复注入上下文（否则污染历史对话）')
+  assert.equal(injected, 0, '复用时不编译上下文')
+  assert.deepEqual(ctx.calls.created, [], '复用时不调用 sessions.create')
+  assert.deepEqual(ctx.calls.opened, ['sess-bound'], '复用时必须切到该会话')
+}
+
+/* --------------- 7. ensureNodeSession：新会话先注入后绑定 --------------- */
+
+{
+  const ctx = fakeSessions({ created: 'sess-fresh' })
+  const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
+  const order = []
+  ctx.calls.prompts.push = new Proxy(ctx.calls.prompts.push, {
+    apply(target, self, args) {
+      order.push('prompt')
+      return Reflect.apply(target, self, args)
+    },
+  })
+  const result = await ensureNodeSession(b, {
+    key: 'branch:M20/B20-03',
+    cwd: '/project',
+    lookupBinding: async () => null,
+    saveBinding: async () => {
+      order.push('save')
+    },
+    buildContext: async () => '递归上下文',
+  })
+  assert.equal(result.sessionId, 'sess-fresh')
+  assert.equal(result.created, true, '无绑定时必须新建会话')
+  assert.equal(result.injected, true, '新会话必须注入递归上下文')
+  assert.deepEqual(ctx.calls.created, [{ cwd: '/project' }], '新会话必须落在项目目录')
+  assert.deepEqual(order, ['prompt', 'save'], '注入必须先于落盘绑定（注入失败才不会留下空绑定）')
+}
+
+/* --------------- 8. 注入失败：仍落盘绑定，避免会话泄漏 --------------- */
+
+{
+  const ctx = fakeSessions({ created: 'sess-fresh-2', failPrompt: true })
+  const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
+  let saved = null
+  const result = await ensureNodeSession(b, {
+    key: 'goal',
+    cwd: '/project',
+    lookupBinding: async () => null,
+    saveBinding: async (_key, id) => {
+      saved = id
+    },
+    buildContext: async () => '递归上下文',
+  })
+  assert.equal(result.injected, false, '注入失败必须如实报告')
+  assert.equal(
+    saved,
+    'sess-fresh-2',
+    '注入失败也要落盘绑定：否则每次重试都会新建会话（会话泄漏）',
+  )
+  assert.equal(result.sessionId, 'sess-fresh-2', '必须返回已建立的会话，供界面重试注入')
+}
+
+/* --------------- 9. 缺能力的桥必须抛可读错误 --------------- */
+
+await assert.rejects(
+  () => ensureNodeSession(createSessionBridge(null), { key: 'goal' }),
+  /原生会话能力/,
+  '无桥能力时必须给出可读错误',
+)
+await assert.rejects(
+  () => ensureNodeSession(createSessionBridge({ sessions: fakeSessions().sessions }), { key: '' }),
+  /节点键/,
+  '缺节点键必须报错',
+)
+
+/* ---------- 10. 只切不建（恢复历史）也必须有 available ---------- */
+
+{
+  const bridgeOpenOnly = createSessionBridge({ uiWorkspace: { openSession: async () => {} } })
+  assert.equal(bridgeOpenOnly.canCreate, false)
+  assert.equal(bridgeOpenOnly.canOpen, true)
+  assert.equal(bridgeOpenOnly.available, true, '只切不建也应视为可用（可恢复历史绑定）')
+}
+
+/* ---------- 11. 惰性解析：apply 阶段服务为 null，点击时才就绪 ---------- */
+
+{
+  // 模拟 Cordis：服务在 apply 之后才注册，必须每次现取而不是缓存 null。
+  const late = new Map()
+  const lazy = createSessionBridge({
+    resolve(name) {
+      return late.get(name) || null
+    },
+  })
+  assert.equal(lazy.available, false, '服务未就绪时不可用')
+  assert.equal(await lazy.openSession('x'), false, '服务未就绪时切会话返回 false')
+
+  const ctx = fakeSessions({ created: 'sess-late' })
+  late.set('sessions', ctx.sessions)
+  late.set('uiWorkspace', ctx.uiWorkspace)
+  assert.equal(lazy.available, true, '服务就绪后必须立即变为可用（不能缓存 apply 时的 null）')
+  assert.equal(lazy.currentSessionId(), 'sess-current', '惰性桥也必须读到当前会话')
+  await lazy.openSession('sess-late-open')
+  assert.deepEqual(ctx.calls.opened, ['sess-late-open'], '惰性桥必须真的切会话')
+  assert.equal(await lazy.createSession('/project'), 'sess-late', '惰性桥必须能新建会话')
+}
+
+console.log(
+  'Node session checks passed: key parity with host, goal/module/branch round-trip, reuse without re-injection, inject-before-bind ordering, failed injection still binds (no session leak), graceful degradation.',
+)

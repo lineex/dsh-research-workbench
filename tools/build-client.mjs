@@ -49,6 +49,8 @@ const SOURCES = [
   'src/components/GoalCardView.js',
   'src/core/goal-drafts.js',
   'src/core/request-generation.js',
+  // 节点级会话桥接：每个主支/分支/研究目标一个独立会话。
+  'src/core/node-sessions.js',
   // 中栏原生会话挂载点（Web 槽位路径）。漏加会让工作台回退到自绘对话。
   'src/components/NativeConversationPane.js',
   'src/views/ResultsView.js',

@@ -21,6 +21,7 @@
  */
 import { createWorkbenchPanel } from './WorkbenchPanel.js'
 import { createNativeConversationPane } from './components/NativeConversationPane.js'
+import { createSessionBridge } from './core/node-sessions.js'
 
 /** 侧栏图标（DAG 节点示意）。 */
 export function WorkbenchIcon(React) {
@@ -249,6 +250,37 @@ export function createClientPlugin(React) {
         const registerMain = (entry) => slots.inject('main', () => slots.register(entry, RegisteredPanel))
 
         /**
+         * 会话服务（可选注入）。
+         *
+         * 面板要「每个主支/分支/研究目标一个独立会话」，必须能建会话与切主视图；
+         * 这两个都是官方 Web 客户端服务，且可能晚于本插件 apply 就绪，
+         * 因此用 `ctx.inject` 等到位，再用惰性解析器交给桥——桥在点击时才读。
+         */
+        const sessionServices = { sessions: null, uiWorkspace: null }
+        if (typeof ctx.inject === 'function') {
+          const bind = (name) => {
+            ctx.inject([name], (serviceCtx) => {
+              try {
+                sessionServices[name] = serviceCtx[name] || null
+              } catch {
+                sessionServices[name] = null
+              }
+              return () => {
+                sessionServices[name] = null
+              }
+            })
+          }
+          bind('sessions')
+          bind('uiWorkspace')
+        } else {
+          sessionServices.sessions = optional('sessions')
+          sessionServices.uiWorkspace = optional('uiWorkspace')
+        }
+        const sessionBridge = createSessionBridge({
+          resolve: (name) => sessionServices[name] || null,
+        })
+
+        /**
          * 中栏原生会话注册。
          *
          * 为什么不用「探测 ctx.uiRenderer」来决定：Cordis 的客户端 ctx 同样是代理，
@@ -263,7 +295,20 @@ export function createClientPlugin(React) {
         const mainEntry = {
           name: 'main',
           key: PANEL_KEY,
-          inject: () => ({ project: '', server: null, config: null }),
+          /**
+           * 注入面板 props。
+           *
+           * `sessionBridge` 是「每个节点一个独立会话」的通道：用官方
+           * `sessions.create` / `uiWorkspace.openSession` 建/切会话，
+           * 不依赖本机不存在的 desktopWorkbenches。
+           * 通过惰性解析器传入，服务在 apply 之后才就绪也能拿到。
+           */
+          inject: () => ({
+            project: '',
+            server: null,
+            config: null,
+            sessionBridge,
+          }),
           // scope=session-maybe：绑定「当前选中会话」，面板内可直接渲染嵌入式原生对话，
           // 同时让面板拿到 sessions 标准 hooks 去读「主视图当前会话」。
           scope: 'session-maybe',
