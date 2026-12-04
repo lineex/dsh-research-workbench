@@ -229,26 +229,6 @@ export function createWorkbenchPanel(React) {
     // 宿主传入的原生会话节点：旧 desktopWorkbenches 整页框架下由宿主提供。
     const injectedConversationNode = injected.conversation || null
 
-    /**
-     * 中栏原生会话节点。
-     *
-     * 优先用本插件注册的 `workbench.conversation` 子槽位（Web 槽位路径，真机生效）；
-     * 宿主整页框架直接给了节点时用它兜底；两者都没有则保持 null，
-     * 由 FishboneView 回退到面板内自绘的「打开原生对话」引导。
-     *
-     * 注意 renderSlot 只允许渲染**自己声明过的**子槽位，所以这里必须与
-     * src/index.js 里 mainEntry.children 的声明保持一致。
-     */
-    const conversationNode = React.useMemo(() => {
-      if (injectedConversationNode) return injectedConversationNode
-      const renderSlot = injected.renderSlot
-      if (typeof renderSlot !== 'function') return null
-      try {
-        return renderSlot('workbench.conversation', {})
-      } catch {
-        return null
-      }
-    }, [injectedConversationNode, injected.renderSlot])
     // 会话切换后强制重读宿主当前会话（订阅不可用的旧宿主/验收桩也能刷新状态）。
     const [, setHostSessionTick] = React.useState(0)
 
@@ -311,6 +291,88 @@ export function createWorkbenchPanel(React) {
     const [leaderFilter, setLeaderFilter] = React.useState('all')
     const [selectedModule, setSelectedModule] = React.useState(null)
     const [selectedRib, setSelectedRib] = React.useState(null)
+
+    /**
+     * 当前选中节点对应的会话引用（SessionReference）。
+     *
+     * 工作台会顶替 Conversation，`session-maybe` 拿不到当前会话，
+     * 所以中栏必须自己 retain 选中节点的会话，交给 SessionProvider 显式绑定。
+     * 切换节点/项目时释放旧引用，避免一直占着上一个会话的历史流。
+     */
+    const [activeSessionReference, setActiveSessionReference] = React.useState(null)
+    const selectedNodeKey = React.useMemo(() => {
+      if (selectedRib && selectedModule) return `branch:${selectedModule}/${selectedRib}`
+      if (selectedModule === '__goal__') return 'goal'
+      if (selectedModule) return `module:${selectedModule}`
+      return ''
+    }, [selectedRib, selectedModule])
+
+    React.useEffect(() => {
+      const bridge = typeof injected !== 'undefined' && injected ? injected.sessionBridge : null
+      const targetRoot = String(rootPath || '').trim()
+      if (!selectedNodeKey || !targetRoot || !bridge || typeof bridge.retainSession !== 'function') {
+        setActiveSessionReference(null)
+        return undefined
+      }
+      let cancelled = false
+      let reference = null
+      setActiveSessionReference(null)
+      ;(async () => {
+        try {
+          const got = await postRibOp({ project: targetRoot, op: 'session-get', key: selectedNodeKey })
+          if (cancelled) return
+          const sessionId = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
+          if (!sessionId) return
+          reference = bridge.retainSession(sessionId)
+          if (cancelled) {
+            bridge.releaseSession(reference)
+            return
+          }
+          if (reference) setActiveSessionReference(reference)
+        } catch {
+          /* 未绑定 / 后端不可用：中栏回退到「打开原生对话」引导 */
+        }
+      })()
+      return () => {
+        cancelled = true
+        if (reference) bridge.releaseSession(reference)
+        setActiveSessionReference(null)
+      }
+    }, [selectedNodeKey, rootPath, injected])
+
+    /**
+     * 中栏原生会话节点。
+     *
+     * 关键：工作台是全局 `main` 面板，打开它会顶替 Conversation。
+     * 这时 `session-maybe` 的「当前会话」不可靠，中栏会话会空白
+     * （用户反馈的「中间栏没有同步显示对应会话内容」）。
+     *
+     * 因此照官方 ui-subagent 的嵌入式做法：
+     *   sessions.retain(节点会话id) → SessionReference
+     *   → <SessionProvider session={reference}>{renderSlot('workbench.conversation')}</SessionProvider>
+     * 槽位在 index.js 声明为 `scope: 'session'`，必须由外层显式给绑定。
+     */
+    const conversationNode = React.useMemo(() => {
+      if (injectedConversationNode) return injectedConversationNode
+      const renderSlot = injected.renderSlot
+      if (typeof renderSlot !== 'function') return null
+      let slot = null
+      try {
+        slot = renderSlot('workbench.conversation', {})
+      } catch {
+        return null
+      }
+      if (!slot) return null
+      const SessionProvider = injected.SessionProvider
+      // 没有绑定引用时不能渲染 session 作用域槽位（装配期会抛错），
+      // 交给 FishboneView 回退到「打开原生对话」引导。
+      if (!activeSessionReference || !SessionProvider) return null
+      try {
+        return React.createElement(SessionProvider, { session: activeSessionReference }, slot)
+      } catch {
+        return null
+      }
+    }, [injectedConversationNode, injected.renderSlot, injected.SessionProvider, activeSessionReference])
     const [sproutDialog, setSproutDialog] = React.useState(null)
     // v3.9：主支维护弹窗（新增 / 重命名）
     const [moduleDialog, setModuleDialog] = React.useState(null)
@@ -435,6 +497,13 @@ export function createWorkbenchPanel(React) {
      * 不需要触发重渲染；放进 state 会让每次切节点都多一轮整树渲染。
      */
     const nodeLineageRef = React.useRef({})
+    /**
+     * 每个节点「上一次注入时」的谱系指纹。
+     *
+     * 上级成果被验收后指纹会变；下次打开该节点时据此判断上下文是否过期，
+     * 过期才把最新递归上下文重新注入该节点会话，避免每次点击都重复刷屏。
+     */
+    const lineageFingerprintRef = React.useRef({})
     const [nodeLineage, setNodeLineage] = React.useState(null)
     const projectContextVersion = React.useRef(0)
     const stateRequestGate = React.useRef(createRequestGeneration())
@@ -1200,28 +1269,24 @@ export function createWorkbenchPanel(React) {
         // 点主支 → 切到**这个主支自己的会话**（有历史恢复，没有就新建并注入继承链）
         if (rootPath) {
           const key = `module:${id}`
-          const cached = nodeLineageRef.current[key]
-          const reveal = (lineagePrompt) => {
+          const reveal = (lineagePrompt, fingerprint) => {
             const contextText = buildModuleContextText(id, lineagePrompt)
             return openSessionForNode(key, {
               label: `主支 ${spine.name || id}`,
               contextText,
+              lineageFingerprint: fingerprint,
             })
           }
-          if (cached) {
-            reveal(cached)
-          } else {
-            // 先取递归谱系：主支会话也要知道前序主支与兄弟分支的已验收结论。
-            fetchNodeLineage(rootPath, key)
-              .then((payload) => {
-                const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
-                if (lineageText) nodeLineageRef.current[key] = lineageText
-                if (alive.current) reveal(lineageText)
-              })
-              .catch(() => {
-                if (alive.current) reveal('')
-              })
-          }
+          // 每次点开都现取谱系（顺带拿指纹，判断上级成果是否已更新）。
+          fetchNodeLineage(rootPath, key)
+            .then((payload) => {
+              const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
+              const fingerprint = payload && typeof payload.fingerprint === 'string' ? payload.fingerprint : ''
+              if (alive.current) reveal(lineageText, fingerprint)
+            })
+            .catch(() => {
+              if (alive.current) reveal('', '')
+            })
         }
         return
       }
@@ -1685,10 +1750,12 @@ export function createWorkbenchPanel(React) {
       const lineageRef = typeof nodeLineageRef !== 'undefined' ? nodeLineageRef : null
       const lineageFetcher = typeof fetchNodeLineage === 'function' ? fetchNodeLineage : null
       const cachedGoalLineage = lineageRef ? lineageRef.current.goal : ''
+      let goalFingerprint = ''
       const goalLineage = cachedGoalLineage || (lineageFetcher
         ? await lineageFetcher(target, 'goal')
             .then((payload) => {
               const text = payload && payload.ok && payload.prompt ? payload.prompt : ''
+              if (payload && typeof payload.fingerprint === 'string') goalFingerprint = payload.fingerprint
               if (text && lineageRef) lineageRef.current.goal = text
               return text
             })
@@ -1701,6 +1768,7 @@ export function createWorkbenchPanel(React) {
         label: '研究目标讨论',
         contextText: prompt,
         alwaysInject: true,
+        lineageFingerprint: goalFingerprint,
         contextVersion,
         projectRoot: target,
       })
@@ -3314,27 +3382,23 @@ export function createWorkbenchPanel(React) {
             })
             .catch(() => {})
           // 切到**这根分支自己的独立会话**（有历史就恢复，没有就新建并注入继承链）。
-          // 先取递归谱系，让注入文本里带「上级做了什么、拿到什么结论」。
+          // 每次点开都现取谱系：顺便拿到指纹，用于判断上级成果是否已更新。
           const key = `branch:${rib.module}/${rib.id}`
-          const cached = nodeLineageRef.current[key]
-          const reveal = (lineagePrompt) =>
+          const reveal = (lineagePrompt, fingerprint) =>
             openSessionForNode(key, {
               label: `分支 ${rib.name || rib.id}`,
               contextText: buildBranchContextText(rib.module, rib.id, rib.name, lineagePrompt),
+              lineageFingerprint: fingerprint,
             })
-          if (cached) {
-            reveal(cached)
-          } else {
-            fetchNodeLineage(rootPath, key)
-              .then((payload) => {
-                const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
-                if (lineageText) nodeLineageRef.current[key] = lineageText
-                if (alive.current) reveal(lineageText)
-              })
-              .catch(() => {
-                if (alive.current) reveal('')
-              })
-          }
+          fetchNodeLineage(rootPath, key)
+            .then((payload) => {
+              const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
+              const fingerprint = payload && typeof payload.fingerprint === 'string' ? payload.fingerprint : ''
+              if (alive.current) reveal(lineageText, fingerprint)
+            })
+            .catch(() => {
+              if (alive.current) reveal('', '')
+            })
         }
         return
       }
@@ -4511,6 +4575,33 @@ export function createWorkbenchPanel(React) {
             })
             if (!isStillCurrent()) return null
             refreshHostSession()
+
+            /**
+             * 上下文过期检查（RSI 环的「结果更新 → 下级上下文更新」）。
+             *
+             * 只在「已绑定复用」时比对指纹：新建会话在建会话流程里已注入。
+             * 指纹变化说明上级成果被验收了，此时把最新递归上下文重新注入同一会话
+             * （queue 模式，不打断正在跑的轮次），并明确告知用户。
+             */
+            const fingerprint =
+              typeof options.lineageFingerprint === 'string' ? options.lineageFingerprint : ''
+            if (fingerprint) {
+              const stored = lineageFingerprintRef.current[normalized]
+              if (stored === undefined || result.created) {
+                lineageFingerprintRef.current[normalized] = fingerprint
+              } else if (stored !== fingerprint && typeof options.contextText === 'string' && options.contextText) {
+                const reinjected = await bridge.promptSession(result.sessionId, options.contextText)
+                lineageFingerprintRef.current[normalized] = fingerprint
+                if (isStillCurrent()) {
+                  setToast(
+                    reinjected
+                      ? `${options.label || normalized}：上级分支成果已更新，最新递归上下文已重新注入该会话`
+                      : `${options.label || normalized}：上级分支成果已更新，但重新注入失败；请在该会话中手动补上下文`,
+                  )
+                }
+                return result.sessionId
+              }
+            }
             if (result.created) {
               setToast(
                 result.injected

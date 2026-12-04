@@ -93,6 +93,8 @@ export function currentSessionFromList(state) {
 export function createSessionBridge(services) {
   const source = services && typeof services === 'object' ? services : {}
   const resolve = typeof source.resolve === 'function' ? source.resolve : null
+  /** 已释放的会话引用：重复释放直接忽略。 */
+  const releasedReferences = new WeakSet()
 
   /** 每次调用时现取服务，避免缓存住 apply 阶段的 null。 */
   const read = (name) => {
@@ -170,6 +172,41 @@ export function createSessionBridge(services) {
       if (!uiWorkspace || typeof uiWorkspace.openSession !== 'function') return false
       await uiWorkspace.openSession(id)
       return true
+    },
+
+    /**
+     * 取一个会话引用（SessionReference），供 `SessionProvider` 显式绑定。
+     *
+     * 为什么必须显式绑定：工作台是全局 `main` 面板，会顶替 Conversation，
+     * 此时 `session-maybe` 作用域拿不到「当前会话」——中栏的原生会话于是空白。
+     * 官方嵌入式会话的做法（ui-subagent）就是自己 retain 一个引用，
+     * 再用 `<SessionProvider session={reference}>` 包住会话槽位。
+     *
+     * 引用必须 release，否则会一直占着该会话的历史流。
+     */
+    retainSession(sessionId) {
+      const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+      if (!id) return null
+      const sessions = read('sessions')
+      if (!sessions || typeof sessions.retain !== 'function') return null
+      try {
+        return sessions.retain(id, { source: 'researchWorkbench' }) || null
+      } catch {
+        return null
+      }
+    },
+
+    /** 释放 retainSession 得到的引用；重复释放必须安全。 */
+    releaseSession(reference) {
+      if (!reference || typeof reference !== 'object') return
+      // 宿主引用本身是幂等的，但这里再护一层：React effect 重放可能重复释放。
+      if (releasedReferences.has(reference)) return
+      releasedReferences.add(reference)
+      try {
+        if (typeof reference.release === 'function') reference.release()
+      } catch {
+        /* 已释放的引用再释放不应抛给渲染层 */
+      }
     },
 
     /**

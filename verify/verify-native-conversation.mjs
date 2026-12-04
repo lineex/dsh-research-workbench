@@ -72,8 +72,8 @@ assert.ok(mainEntry, '应注册 main 面板')
 assert.ok(mainEntry.entry.children?.['workbench.conversation'], 'main 面板应声明 workbench.conversation 子槽位')
 assert.equal(
   mainEntry.entry.children['workbench.conversation'].scope,
-  'session-maybe',
-  '原生会话子槽位必须是 session-maybe（绑定当前选中会话）',
+  'session',
+  '原生会话子槽位必须是显式 session（面板自己 retain 引用后由 SessionProvider 绑定）',
 )
 assert.equal(mainEntry.entry.scope, 'session-maybe', '面板自身需要 session-maybe 才能读当前会话')
 
@@ -164,5 +164,5 @@ assert.match(
 )
 
 console.log(
-  'Native conversation wiring checks passed: session-maybe child slot, degraded registration without renderer, embedded conversation.content rendering with safe fallbacks.',
+  'Native conversation wiring checks passed: explicit session-scoped child slot, degraded registration without renderer, embedded conversation.content rendering with safe fallbacks.',
 )

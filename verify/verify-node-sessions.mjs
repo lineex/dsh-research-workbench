@@ -264,6 +264,35 @@ await assert.rejects(
   assert.equal(await lazy.createSession('/project'), 'sess-late', '惰性桥必须能新建会话')
 }
 
+/* ---------- 12. 显式会话引用：中栏 SessionProvider 绑定依赖它 ---------- */
+
+{
+  const released = []
+  const ctx = fakeSessions()
+  ctx.sessions.retain = (sessionId, options) => {
+    ctx.calls.retained = { sessionId, options }
+    return {
+      sessionId,
+      release() {
+        released.push(sessionId)
+      },
+    }
+  }
+  const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
+  const ref = b.retainSession('sess-bound')
+  assert.ok(ref, '有 sessions.retain 时必须返回会话引用')
+  assert.equal(ref.sessionId, 'sess-bound', '引用必须指向目标会话')
+  assert.equal(ctx.calls.retained.options.source, 'researchWorkbench', '必须声明来源，便于宿主统计引用')
+  b.releaseSession(ref)
+  assert.deepEqual(released, ['sess-bound'], '引用必须被释放（否则一直占着历史流）')
+  b.releaseSession(ref)
+  assert.deepEqual(released, ['sess-bound'], '重复释放必须安全、不重复调用')
+  b.releaseSession(null)
+
+  const noRetain = createSessionBridge({ sessions: { create: async () => 'x' } })
+  assert.equal(noRetain.retainSession('s'), null, '宿主不支持 retain 时必须返回 null 而不是抛错')
+}
+
 console.log(
   'Node session checks passed: key parity with host, goal/module/branch round-trip, reuse without re-injection, inject-before-bind ordering, failed injection still binds (no session leak), graceful degradation.',
 )

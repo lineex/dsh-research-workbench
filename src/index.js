@@ -312,7 +312,15 @@ export function createClientPlugin(React) {
           // scope=session-maybe：绑定「当前选中会话」，面板内可直接渲染嵌入式原生对话，
           // 同时让面板拿到 sessions 标准 hooks 去读「主视图当前会话」。
           scope: 'session-maybe',
-          children: { 'workbench.conversation': { kind: 'single', scope: 'session-maybe' } },
+          /**
+           * 中栏原生会话子槽位：`scope: 'session'`（显式绑定）。
+           *
+           * 为什么不是 session-maybe：工作台是全局 main 面板，会顶替 Conversation，
+           * session-maybe 的「当前会话」在这时不可靠 → 中栏会话空白。
+           * 与官方 ui-subagent 一致：面板自己 retain 会话引用，
+           * 用 `<SessionProvider session={reference}>` 包住这个槽位。
+           */
+          children: { 'workbench.conversation': { kind: 'single', scope: 'session' } },
         }
 
         let nativeConversationReady = false

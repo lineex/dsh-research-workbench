@@ -21,6 +21,7 @@ import {
   buildBranchLineage,
   buildGoalLineage,
   groupAcceptedByBranch,
+  lineageFingerprint,
   oneLine,
   parseNodeKey,
   precedingModules,
@@ -268,6 +269,31 @@ assert.deepEqual(
   { problem: '', result: '' },
   '读取抛错必须被吞掉（谱系是辅助视图）',
 )
+
+/* ---------------------- 9. 谱系指纹（上下文过期判定） ---------------------- */
+
+const fp1 = lineageFingerprint(lineage)
+const fp2 = lineageFingerprint(buildBranchLineage({ node: { module: 'M30', branch: 'C2' }, state: STATE, ledger: LEDGER, readText }))
+assert.equal(fp1, fp2, '同一条成果重复计算必须得到同一指纹（否则会误报过期）')
+
+const changedLedger = {
+  handoffs: [
+    ...LEDGER.handoffs,
+    { module: 'M30', branch: 'C1', stream: 'C1', version: 1, status: 'ACCEPTED', path: 'modules/M30/handoffs/HANDOFF-C1-v1.md' },
+  ],
+}
+const fp3 = lineageFingerprint(buildBranchLineage({ node: { module: 'M30', branch: 'C2' }, state: STATE, ledger: changedLedger, readText }))
+assert.notEqual(fp1, fp3, '祖先分支新验收一条成果后指纹必须变化（触发下级重新注入）')
+
+const fpPending = lineageFingerprint(
+  buildBranchLineage({
+    node: { module: 'M30', branch: 'C2' },
+    state: STATE,
+    ledger: { handoffs: [...LEDGER.handoffs, { module: 'M30', branch: 'C1', stream: 'C1', version: 2, status: 'PROVISIONAL', path: 'x' }] },
+    readText,
+  }),
+)
+assert.equal(fpPending, fp1, '未验收成果不得改变指纹（否则会无谓触发重新注入）')
 
 console.log(
   'Node lineage checks passed: accepted-only inheritance, latest-version grouping, preceding/sibling/ancestor levels, root-to-parent order, bounded prompt, goal lineage without fabricated chain.',
