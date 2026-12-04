@@ -1,9 +1,8 @@
 /**
  * 研究项目 DAG 工作台 — 结果视图（v1.2 默认页，结果优先）。
  *
- * 给人看：不出现状态机术语，不要求用户手动操作门控。
+ * 给人看：不出现状态机术语；结果只有经用户逐项审阅确认后才进入主线。
  *   - 「需要你关注」：/results.attention 校验问题（code + 自然语言）、pending 待确认摘要、blocked；
- *   - 「让系统处理可自动通过的结果」按钮：POST /run {action:'auto'}（宿主缺 auto 时隐藏并提示重启）；
  *   - 已接受结果：按模块分组卡片（stream · vN / 日期 / title / question / keyResults 截断可展开
  *     / limitations 折叠 / 文件列表），点击卡片用 fetchHandoff 打开等宽纯文本详情；
  *   - 旧宿主降级：无 results 能力时显示提示 + /state.accepted 简表，不崩溃。
@@ -15,7 +14,6 @@ import {
   handoffName,
   plainStatusLabel,
 } from '../core/constants.js'
-import { renderStatusBadge } from '../components/StatusBadge.js'
 import { renderHandoffDetail } from './DagView.js'
 
 /** 阻止展开链接的点击冒泡到卡片（避免同时打开详情）。 */
@@ -26,8 +24,8 @@ function stopClickEvent(event) {
 /**
  * @param {object} h React.createElement
  * @param {{project?: object, results?: object|null, resultsLoading?: boolean,
- *          resultsError?: string, autoEnabled?: boolean, resultsAvailable?: boolean,
- *          busy?: string, onAuto?: Function, onSelect?: Function, detail?: object|null,
+ *          resultsError?: string, resultsAvailable?: boolean,
+ *          busy?: string, onSelect?: Function, detail?: object|null,
  *          onCloseDetail?: Function, onRetryDetail?: Function,
  *          expandedResults?: object, expandedLimitations?: object,
  *          onToggleKeyResults?: Function, onToggleLimitations?: Function}} props
@@ -36,7 +34,6 @@ export function renderResultsView(h, props) {
   const options = props && typeof props === 'object' ? props : {}
   const project = options.project && typeof options.project === 'object' ? options.project : null
   const results = options.results && typeof options.results === 'object' && options.results.ok !== false ? options.results : null
-  const autoEnabled = options.autoEnabled === true
   const resultsAvailable = options.resultsAvailable === true
   const busy = options.busy || ''
   const resultsError = typeof options.resultsError === 'string' ? options.resultsError : ''
@@ -44,8 +41,7 @@ export function renderResultsView(h, props) {
   const expandedLimitations =
     options.expandedLimitations && typeof options.expandedLimitations === 'object' ? options.expandedLimitations : {}
 
-  const { card, row, chip, muted, mono, button, primaryButton, sectionTitle, tableWrap, table, th, td, noticeBanner, errorBanner } =
-    STYLES
+  const { card, row, chip, muted, mono, sectionTitle, tableWrap, table, th, td, noticeBanner, errorBanner } = STYLES
 
   const call = (handler, ...args) => {
     if (typeof handler === 'function') handler(...args)
@@ -64,6 +60,7 @@ export function renderResultsView(h, props) {
     detail: options.detail,
     onClose: options.onCloseDetail,
     onRetry: options.onRetryDetail,
+    onAction: options.onAction,
     onBusy: options.busy,
     busy,
   })
@@ -177,6 +174,21 @@ export function renderResultsView(h, props) {
           { style: { ...muted, marginTop: 2 } },
           `${(item && item.module) || '—'} · ${(item && item.stream) || '—'} · v${(item && item.version) || 1}`,
         ),
+        item && item.path
+          ? h(
+              'button',
+              {
+                type: 'button',
+                style: { ...STYLES.button, height: 26, marginTop: 6 },
+                onClick: (event) => {
+                  stopClickEvent(event)
+                  call(options.onSelect, String(item.path))
+                },
+                'aria-label': `逐项审阅交接：${String(item.path)}`,
+              },
+              '逐项审阅',
+            )
+          : null,
       ),
     )
   }
@@ -208,38 +220,11 @@ export function renderResultsView(h, props) {
       'div',
       { style: { ...row, justifyContent: 'space-between', marginBottom: 4 } },
       h('strong', { style: { fontSize: 12 } }, '需要你关注'),
-      h('span', { style: { ...muted } }, hasAttention ? '系统已自动通过可安全通过的结果，以下需要你判断' : ''),
+      h('span', { style: { ...muted } }, hasAttention ? '待确认结果请逐项审阅；未确认的交接不会进入主线。' : ''),
     ),
     hasAttention
       ? h('div', null, ...attentionItems)
       : h('div', { style: { fontSize: 12, fontWeight: 600, color: 'var(--rdw-st-accepted)' } }, '没有需要你处理的事，继续专注研究'),
-  )
-
-  /* -------------------------------------------------------------- 操作条 */
-  const autoBar = h(
-    'div',
-    { style: { ...row, justifyContent: 'space-between', margin: '4px 0 10px' } },
-    h(
-      'span',
-      { style: muted },
-      autoEnabled
-        ? '自动门控：只接受校验全绿、无冲突的结果；失败的会保留说明，不需要你手动操作'
-        : '宿主为旧版本，重启 DSH 后可用「自动处理」；当前可手动在「工程」页接受/拒绝。',
-    ),
-    autoEnabled
-      ? pending.length > 0
-        ? h(
-            'button',
-            {
-              type: 'button',
-              style: primaryButton,
-              disabled: Boolean(busy),
-              onClick: () => call(options.onAuto),
-            },
-            busy === 'auto' ? '正在自动处理…' : '让系统处理可自动通过的结果',
-          )
-        : h('span', { style: { ...chip, color: 'var(--rdw-st-accepted)', borderColor: 'color-mix(in srgb,var(--rdw-st-accepted) 32%,transparent)' } }, '当前没有可自动处理的结果')
-      : null,
   )
 
   /* ----------------------------------------------------------- 结果卡片 */
@@ -384,7 +369,7 @@ export function renderResultsView(h, props) {
         h(
           'div',
           { style: muted },
-          '门控交给系统：这里只展示已经通过校验的结果，以及真正需要你判断的事。',
+          '以下为已确认结果；每项待确认交接都需单独审阅和确认后才会回到主线。',
         ),
       ),
       h(
@@ -396,7 +381,6 @@ export function renderResultsView(h, props) {
       ),
     ),
     attentionBox,
-    autoBar,
     options.resultsLoading ? h('div', { style: { ...muted, marginBottom: 8 } }, '正在刷新结果…') : null,
     groupNodes.length > 0 ? h('div', null, ...groupNodes) : h('div', { style: muted }, '这个项目还没有已接受结果。'),
     detailNode,

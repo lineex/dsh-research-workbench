@@ -45,7 +45,6 @@ const EXPECTED_ACTIONS = [
   'report',
   'state-set',
   'results',
-  'auto',
   'init',
   'module-add',
   'branch-add',
@@ -259,6 +258,7 @@ async function main() {
     `health.actions = ${EXPECTED_ACTIONS.length} 个动作（含 content/fishbone）`,
     `health.actions 错误：${JSON.stringify(payload.actions)}`,
   )
+  check(!payload.actions.includes('auto'), 'health 不再广告批量 auto 接受能力', 'health 仍暴露自动接受能力')
   check(
     JSON.stringify(payload.bridgeActions) === JSON.stringify(EXPECTED_BRIDGE_ACTIONS),
     `health.bridgeActions = ${JSON.stringify(EXPECTED_BRIDGE_ACTIONS)}`,
@@ -410,6 +410,12 @@ async function main() {
   const postRun = (body) => call(handler, 'POST', `${ROUTE}/run`, JSON.stringify(body))
   response = await postRun({ action: 'not-an-action', project: EXAMPLE })
   check(response.status === 400 && response.payload && response.payload.code === 'E_ACTION', '未知 action -> 400 E_ACTION', '未知 action 未被拒绝')
+  response = await postRun({ action: 'auto', project: EXAMPLE })
+  check(
+    response.status === 400 && response.payload && response.payload.code === 'E_CONFIRM_REQUIRED',
+    'POST /run auto 未经逐项确认 -> 400 E_CONFIRM_REQUIRED',
+    `auto 批量接受未被阻止：${JSON.stringify(response.payload)}`,
+  )
   try {
     fs.rmSync(CONFIG_FILE, { force: true })
   } catch {

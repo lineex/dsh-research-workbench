@@ -47,6 +47,10 @@ const SOURCES = [
   // 运行时点开目标卡直接报错。
   'src/core/goal-skills.js',
   'src/components/GoalCardView.js',
+  'src/core/goal-drafts.js',
+  'src/core/request-generation.js',
+  // 中栏原生会话挂载点（Web 槽位路径）。漏加会让工作台回退到自绘对话。
+  'src/components/NativeConversationPane.js',
   'src/views/ResultsView.js',
   'src/views/OverviewView.js',
   'src/views/DagView.js',

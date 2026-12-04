@@ -31,6 +31,15 @@ const ctx = {
   },
   tools: { register() {} },
   systemPrompt: { section: () => () => {} },
+  // 只有 create/prompt 的不完整服务不得在 health 中宣告可运行。
+  sessionController: {
+    async create() {
+      return { sessionId: 'incomplete-session' }
+    },
+    async prompt() {
+      return { accepted: true }
+    },
+  },
 }
 host.apply(ctx, {})
 
@@ -61,6 +70,7 @@ try {
   const health = await getJson('/v4/health')
   check(health.status === 200 && health.json.version === 4, `/v4/health 200 (${health.status})`)
   check(health.json.capability && health.json.capability.tools === true, '能力上报 tools=true')
+  check(health.json.capability?.sessionController === false, '缺少 wait 的已注入服务不误报可运行')
 
   const summary = await getJson(`/v4/summary?project=${encodeURIComponent(ROOT)}`)
   check(summary.status === 200 && summary.json.text.length > 100, 'GET /v4/summary 返回摘要')

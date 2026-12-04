@@ -19,10 +19,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import * as engine from '../lib/v4/engine.mjs'
-import { TOOL_NAMES, registerTools } from '../lib/v4/tools.mjs'
+import { TOOL_NAMES, registerTools, setProjectRootResolver } from '../lib/v4/tools.mjs'
 import { PROMPT_TEXT, SECTION_NAME, registerPrompt } from '../lib/v4/prompt.mjs'
 import { handleV4, capability } from '../lib/v4/http.mjs'
-import { canRunInSession, clearRuns, recordCapability, viewRun } from '../lib/v4/sessions.mjs'
+import { canRunInSession, cancelRun, clearRuns, recordCapability, viewRun } from '../lib/v4/sessions.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BUNDLE = path.resolve(HERE, '..')
@@ -300,10 +300,23 @@ check(toolIdea.ok === true, 'rdw_idea add 成功', 'rdw_idea add 失败')
 const toolIdeaList = await ideaTool.execute({ root: ROOT, action: 'list' }, {})
 check(toolIdeaList.ok && toolIdeaList.items[0].text.includes('工具层'), 'rdw_idea list 读到最新', 'rdw_idea list 失败')
 
-// cwd 兜底
-const cwdCtx = { agent: { session: { header: { cwd: ROOT } } } }
+// 项目根默认解析：显式 root > 会话所在项目（含其子目录）> 工作台保存的项目 > cwd。
+const cwdCtx = { agent: { session: { header: { cwd: path.join(ROOT, 'modules') } } } }
 const byCwd = await summaryTool.execute({ action: 'summary' }, cwdCtx)
-check(byCwd && typeof byCwd.text === 'string' && byCwd.text.length > 0, '工具可用会话 cwd 兜底项目根', 'cwd 兜底失败')
+check(byCwd && typeof byCwd.text === 'string' && byCwd.text.length > 0, '工具可从会话项目子目录向上解析根目录', '会话项目根解析失败')
+
+const activeProject = freshProject('active-project')
+setProjectRootResolver(() => activeProject)
+const ideaViaActive = await ideaTool.execute({ action: 'add', text: '自动跟随工作台当前项目' }, {})
+const activeIdeas = await ideaTool.execute({ action: 'list' }, {})
+check(ideaViaActive.ok && activeIdeas.items.some((item) => item.text.includes('自动跟随工作台当前项目')), '省略 root 时自动使用工作台当前项目', '工作台当前项目默认解析失败')
+const ideaViaSession = await ideaTool.execute({ action: 'add', text: '会话项目优先于工作台项目' }, cwdCtx)
+const sessionIdeas = await ideaTool.execute({ action: 'list' }, cwdCtx)
+check(ideaViaSession.ok && sessionIdeas.items.some((item) => item.text.includes('会话项目优先于工作台项目')), '会话所属项目优先于工作台当前项目', '会话项目优先级错误')
+const ideaViaExplicit = await ideaTool.execute({ root: ROOT, action: 'add', text: '显式路径优先' }, cwdCtx)
+const explicitIdeas = await ideaTool.execute({ root: ROOT, action: 'list' }, {})
+check(ideaViaExplicit.ok && explicitIdeas.items.some((item) => item.text.includes('显式路径优先')), '显式 root 参数优先于其他默认来源', '显式项目路径优先级错误')
+setProjectRootResolver(null)
 
 /* ------------------------------------ C2. 保留能力：目标卡 + Zotero（工具层） */
 
@@ -397,7 +410,7 @@ const mustHave = [
   ['rdw_idea', '点名 rdw_idea 工具'],
   ['rdw_goal', '点名 rdw_goal 工具（目标卡）'],
   ['rdw_lit', '点名 rdw_lit 工具（Zotero）'],
-  ['不要依赖对话历史', '要求不依赖对话历史'],
+  ['不依赖历史猜测', '要求以项目文件为准而不依赖历史猜测'],
   ['不得', '写明不得代替用户判断'],
   // 目标中的 3A：每任务一个新对话
   ['一个任务一个对话', '写明「一个任务一个对话」'],
@@ -610,6 +623,9 @@ const mockSessionCtx = {
       if (!signal || typeof signal.throwIfAborted !== 'function') {
         throw new TypeError("Cannot read properties of undefined (reading 'throwIfAborted')")
       }
+      const outputDir = path.join(projectA, branchDirA, 'outputs')
+      fs.mkdirSync(outputDir, { recursive: true })
+      fs.writeFileSync(path.join(outputDir, 'evalue.csv'), 'estimate,1.8\n', 'utf8')
       return {
         reason: 'idle',
         state: { running: false },
@@ -627,9 +643,20 @@ const mockSessionCtx = {
     },
   },
 }
-check(canRunInSession(mockSessionCtx) === true, '有 sessionController -> canRunInSession true', 'canRunInSession 未识别')
+check(canRunInSession(mockSessionCtx) === true, '有完整 sessionController -> canRunInSession true', 'canRunInSession 未识别')
+const noWaitCtx = {
+  sessionController: {
+    async create() {
+      return { sessionId: 'session-no-wait' }
+    },
+    async prompt() {
+      return { accepted: true }
+    },
+  },
+}
+check(canRunInSession(noWaitCtx) === false, '缺少 wait 的 sessionController 不宣告可运行', '缺少 wait 仍被误判为可运行')
 
-const httpRunReal = await call('POST', '/v4/run-branch', { module: newModule, branch: newBranch, task: '算 E-value' }, mockSessionCtx)
+const httpRunReal = await call('POST', '/v4/run-branch', { project: projectA, module: newModule, branch: newBranch, task: '算 E-value' }, mockSessionCtx)
 check(httpRunReal.status === 200 && httpRunReal.json.ok === true, '/v4/run-branch 有服务时 200', `/v4/run-branch 失败：${JSON.stringify(httpRunReal.json).slice(0, 200)}`)
 const runId = httpRunReal.json.run.id
 check(typeof runId === 'string' && runId.startsWith('br-'), '返回 run id', `run id 异常：${runId}`)
@@ -652,8 +679,108 @@ check(
 )
 check(finalRun && finalRun.output.length <= 1200, '回传结论限长', '回传结论超限')
 
-const httpRunQuery = await call('GET', `/v4/run?id=${runId}`)
-check(httpRunQuery.status === 200 && httpRunQuery.json.run.id === runId, 'GET /v4/run 可轮询', `轮询失败：${httpRunQuery.status}`)
+const unknownReasonCtx = {
+  sessionController: {
+    async create() {
+      return { sessionId: 'session-unknown-reason' }
+    },
+    async prompt() {
+      return { accepted: true }
+    },
+    async wait() {
+      return { reason: 'unexpected-state', output: { records: [] } }
+    },
+  },
+}
+const unknownReasonRun = await call(
+  'POST',
+  '/v4/run-branch',
+  { project: projectA, module: newModule, branch: newBranch, task: '验证未知状态' },
+  unknownReasonCtx,
+)
+let unknownFinal = null
+for (let i = 0; i < 30; i += 1) {
+  unknownFinal = viewRun(unknownReasonRun.json && unknownReasonRun.json.run && unknownReasonRun.json.run.id)
+  if (unknownFinal && unknownFinal.status !== 'running') break
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
+}
+check(unknownFinal && unknownFinal.status === 'failed', '未知会话状态不误报 succeeded', `未知状态误报：${unknownFinal && unknownFinal.status}`)
+check(String(unknownFinal && unknownFinal.error).includes('无法确认'), '未知会话状态带可执行错误', '未知状态缺少错误说明')
+
+const idleNoOutputCtx = {
+  sessionController: {
+    async create() {
+      return { sessionId: 'session-old-output-only' }
+    },
+    async prompt() {
+      return { accepted: true }
+    },
+    async wait() {
+      return { reason: 'idle', output: { records: [] } }
+    },
+  },
+}
+const idleNoOutputRun = await call(
+  'POST',
+  '/v4/run-branch',
+  { project: projectA, module: newModule, branch: newBranch, task: '验证旧产物不冒充本轮输出' },
+  idleNoOutputCtx,
+)
+let idleNoOutputFinal = null
+for (let i = 0; i < 30; i += 1) {
+  idleNoOutputFinal = viewRun(idleNoOutputRun.json && idleNoOutputRun.json.run && idleNoOutputRun.json.run.id)
+  if (idleNoOutputFinal && idleNoOutputFinal.status !== 'running') break
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
+}
+check(idleNoOutputFinal && idleNoOutputFinal.status === 'failed', '旧产物不冒充本轮新输出', `旧产物误报成功：${idleNoOutputFinal && idleNoOutputFinal.status}`)
+check(String(idleNoOutputFinal && idleNoOutputFinal.error).includes('本轮没有新建'), '无新产出给出可执行错误', '无新产出缺少说明')
+
+let releaseHeldWait
+let notifyWaitEntered
+const waitEntered = new Promise((resolvePromise) => { notifyWaitEntered = resolvePromise })
+const heldWaitCtx = {
+  sessionController: {
+    async create() { return { sessionId: 'session-held-wait' } },
+    async prompt() { return { accepted: true } },
+    async wait() {
+      notifyWaitEntered()
+      return new Promise((resolvePromise) => { releaseHeldWait = resolvePromise })
+    },
+  },
+}
+const heldRun = await call(
+  'POST',
+  '/v4/run-branch',
+  { project: projectA, module: newModule, branch: newBranch, task: '验证取消竞态' },
+  heldWaitCtx,
+)
+const heldRunId = heldRun.json?.run?.id
+await waitEntered
+const duplicateBranchRun = await call(
+  'POST',
+  '/v4/run-branch',
+  { project: projectA, module: newModule, branch: newBranch, task: '禁止同分支并发' },
+  heldWaitCtx,
+)
+check(duplicateBranchRun.json?.run?.status === 'failed' && String(duplicateBranchRun.json?.run?.error).includes('已有运行'), '同项目同分支并发运行被拒绝', '同分支重复运行未拦截')
+cancelRun(heldRunId)
+releaseHeldWait({ reason: 'idle', output: { records: [] } })
+// 让迟到的 wait continuation 真正执行，不能只检查 cancelRun 的同步写入。
+await new Promise((resolvePromise) => setImmediate(resolvePromise))
+let cancelledFinal = null
+for (let i = 0; i < 30; i += 1) {
+  cancelledFinal = viewRun(heldRunId)
+  if (cancelledFinal && cancelledFinal.finishedAt) break
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
+}
+check(cancelledFinal?.status === 'failed' && cancelledFinal.error === '已取消', 'wait 取消后迟到的 idle 不覆盖取消状态', `取消状态被覆盖：${cancelledFinal?.status}/${cancelledFinal?.error}`)
+
+const httpRunQuery = await call('GET', `/v4/run?id=${runId}&project=${encodeURIComponent(projectA)}`)
+check(httpRunQuery.status === 200 && httpRunQuery.json.run.id === runId, 'GET /v4/run 按项目可轮询', `轮询失败：${httpRunQuery.status}`)
+const projectB = path.join(TMP, 'project-b')
+fs.cpSync(EXAMPLE, projectB, { recursive: true })
+const crossProjectRun = await call('GET', `/v4/run?id=${runId}&project=${encodeURIComponent(projectB)}`)
+check(crossProjectRun.status === 404 && crossProjectRun.json?.code === 'E_NOT_FOUND', 'GET /v4/run 拒绝跨项目读取', `跨项目读取未拒绝：${crossProjectRun.status}`)
 
 /* ---------------------------------------------------------------- 汇总 */
 

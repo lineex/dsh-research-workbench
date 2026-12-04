@@ -112,27 +112,28 @@ export async function postV4RunBranch(project, module, branch, task) {
 }
 
 /** GET /v4/run?id= —— 轮询分支执行状态。 */
-export async function fetchV4Run(runId) {
-  return requestJson(`${ROUTE}/v4/run?id=${encodeURIComponent(String(runId || ''))}`)
+export async function fetchV4Run(runId, project) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  return requestJson(`${ROUTE}/v4/run?id=${encodeURIComponent(String(runId || ''))}${target ? `&project=${encodeURIComponent(target)}` : ''}`)
 }
 
 /**
  * 轮询到落定（或被取消）。每 700ms 一次，最多 maxMs。
- * 返回最后一次 run；超时也返回当前状态，由界面提示「仍在后台」。
+ * 网络错误返回可识别的 failed 记录；预算到期返回 timeout，保留 run id 供界面恢复。
  */
-export async function pollV4Run(runId, { maxMs = 10 * 60 * 1000, onTick } = {}) {
+export async function pollV4Run(runId, { project, maxMs = 10 * 60 * 1000, onTick } = {}) {
   const start = Date.now()
   let last = null
   while (Date.now() - start < maxMs) {
-    const payload = await fetchV4Run(runId)
+    const payload = await fetchV4Run(runId, project)
     if (payload && payload.ok && payload.run) {
       last = payload.run
       if (typeof onTick === 'function') onTick(last)
       if (['succeeded', 'failed', 'timeout', 'waiting'].includes(last.status)) return last
     } else if (payload && payload.ok === false) {
-      return last || { id: runId, status: 'failed', error: payload.message || '轮询失败' }
+      return { ...(last || {}), id: runId, status: 'failed', error: payload.message || '轮询失败，已保留运行编号供检查' }
     }
     await new Promise((resolve) => setTimeout(resolve, 700))
   }
-  return last || { id: runId, status: 'timeout', message: '仍在后台运行' }
+  return { ...(last || {}), id: runId, status: 'timeout', message: '轮询超时，已保留运行编号；请稍后从运行记录检查' }
 }

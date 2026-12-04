@@ -33,6 +33,7 @@ import {
   suggestNextBranchId,
   suggestNextModuleId,
 } from './core/constants.js'
+import { clearSavedGoalDraft, pendingGoalDraft, storeGoalDraft } from './core/goal-drafts.js'
 import { RDW_SKELETON_CSS, RDW_THEME_CSS, RDW_THEME_PRESET_CSS, RDW_THEME_IDS } from './core/theme.js'
 import {
   fetchBranchWork,
@@ -82,9 +83,11 @@ import { renderEngineeringView } from './views/EngineeringView.js'
 import { renderProjectsHubView } from './views/ProjectsHubView.js'
 import { renderGoalCardView } from './components/GoalCardView.js'
 import { buildGoalDiscussionPrompt, buildMainlineDiscussionPrompt } from './core/goal-skills.js'
+import { goalDraftBelongsToProject, normalizeProjectRootIdentity, projectRootIdentityChanged, selectGoalDraftForProject } from './core/goal-drafts.js'
+import { createRequestGeneration } from './core/request-generation.js'
 
 function normalizeProjectRoot(root) {
-  return String(root || '').trim().toLowerCase()
+  return normalizeProjectRootIdentity(root)
 }
 
 function sameProjectRoot(left, right) {
@@ -221,8 +224,29 @@ export function createWorkbenchPanel(React) {
     const initialProject = extractProjectState(initialServer)
     // 宿主 desktopWorkbenches 服务（整页框架下由宿主注入）；旧槽位路径没有它。
     const hostService = injected.service && typeof injected.service === 'object' ? injected.service : null
-    // 宿主传入的原生会话节点：整页框架下必须由业务页自己安置（规范 4.2）。
-    const conversationNode = injected.conversation || null
+    // 宿主传入的原生会话节点：旧 desktopWorkbenches 整页框架下由宿主提供。
+    const injectedConversationNode = injected.conversation || null
+
+    /**
+     * 中栏原生会话节点。
+     *
+     * 优先用本插件注册的 `workbench.conversation` 子槽位（Web 槽位路径，真机生效）；
+     * 宿主整页框架直接给了节点时用它兜底；两者都没有则保持 null，
+     * 由 FishboneView 回退到面板内自绘的「打开原生对话」引导。
+     *
+     * 注意 renderSlot 只允许渲染**自己声明过的**子槽位，所以这里必须与
+     * src/index.js 里 mainEntry.children 的声明保持一致。
+     */
+    const conversationNode = React.useMemo(() => {
+      if (injectedConversationNode) return injectedConversationNode
+      const renderSlot = injected.renderSlot
+      if (typeof renderSlot !== 'function') return null
+      try {
+        return renderSlot('workbench.conversation', {})
+      } catch {
+        return null
+      }
+    }, [injectedConversationNode, injected.renderSlot])
     // 会话切换后强制重读宿主当前会话（订阅不可用的旧宿主/验收桩也能刷新状态）。
     const [, setHostSessionTick] = React.useState(0)
 
@@ -266,6 +290,11 @@ export function createWorkbenchPanel(React) {
     const [goalMeta, setGoalMeta] = React.useState({ goal: '', missing: [], falsifiable: false, loaded: false })
     const [goalBusy, setGoalBusy] = React.useState(false)
     const goalDraftRef = React.useRef({ project: '', draft: goalDraft, dirty: false })
+    const goalDraftCacheRef = React.useRef(new Map())
+    const goalCardRequestGate = React.useRef(createRequestGeneration())
+    const goalSaveRequestGate = React.useRef(createRequestGeneration())
+    const goalSaveInFlightRef = React.useRef(new Set())
+    const mainlineRequestGate = React.useRef(createRequestGeneration())
     const [mainlineBusy, setMainlineBusy] = React.useState(false)
     const [mainlineRun, setMainlineRun] = React.useState(null)
     const mainlineRequestRef = React.useRef(null)
@@ -396,6 +425,16 @@ export function createWorkbenchPanel(React) {
     const [shellRef, shellWidth] = useContainerWidth()
     const alive = React.useRef(true)
     const sessionRequestId = React.useRef(0)
+    const ribWorkRequestId = React.useRef(0)
+    const projectContextVersion = React.useRef(0)
+    const stateRequestGate = React.useRef(createRequestGeneration())
+    const refreshDataRequestGate = React.useRef(createRequestGeneration())
+    const configRequestGate = React.useRef(createRequestGeneration())
+    const resultsRequestGate = React.useRef(createRequestGeneration())
+    const contentRequestGate = React.useRef(createRequestGeneration())
+    const fishboneRequestGate = React.useRef(createRequestGeneration())
+    const zoteroRequestGate = React.useRef(createRequestGeneration())
+    const leaderLogRequestGate = React.useRef(createRequestGeneration())
     const refreshHostSession = () => {
       if (!alive.current) return
       setHostSessionTick((tick) => tick + 1)
@@ -405,10 +444,18 @@ export function createWorkbenchPanel(React) {
     const rootPath = (project && project.root) || String(projectInput || '').trim()
     const currentRootRef = React.useRef(rootPath)
     const renderedRootRef = React.useRef(rootPath)
+    const cleanedProjectContextRef = React.useRef(rootPath)
     // 导航开始即可更新 currentRootRef；旧页面的中间重绘不能把它改回旧项目。
     if (renderedRootRef.current !== rootPath) {
       renderedRootRef.current = rootPath
-      currentRootRef.current = rootPath
+      if (!sameProjectRoot(currentRootRef.current, rootPath)) {
+        // This catches host-driven identity changes that did not pass through an
+        // explicit navigation handler (including A → hub → A).
+        projectContextVersion.current += 1
+        stateRequestGate.current.invalidate()
+        refreshDataRequestGate.current.invalidate()
+        currentRootRef.current = rootPath
+      }
     }
     const getWorkbenchId = () => {
       // 与宿主 Frame 同源：会话归属按目录身份 entry.id 判定，active 只作兜底。
@@ -421,7 +468,6 @@ export function createWorkbenchPanel(React) {
     const createEnabled = hostSupportsCreate(health)
     const showHostUpgradeNotice = Boolean(health && Array.isArray(health.actions) && !createEnabled)
     const resultsAvailable = hostSupportsAction(health, 'results')
-    const autoEnabled = hostSupportsAction(health, 'auto')
     const contentAvailable = hostSupportsAction(health, 'content')
     const fishboneAvailable = hostSupportsAction(health, 'fishbone') || fishbone !== null
 
@@ -436,6 +482,14 @@ export function createWorkbenchPanel(React) {
     const applyState = React.useCallback((payload) => {
       if (!payload || typeof payload !== 'object' || payload.ok === false) return
       const info = extractProjectState(payload)
+      const nextRoot = info && typeof info.root === 'string' ? info.root : ''
+      const previousRoot = renderedRootRef.current
+      if (projectRootIdentityChanged(previousRoot, nextRoot)) {
+        // Any identity change, including project -> hub -> project, must close
+        // the old editor before its state can be mistaken for the new project.
+        resetGoalEditorContext()
+        cleanedProjectContextRef.current = nextRoot
+      }
       setServer(payload)
       setConfig(payload.config && typeof payload.config === 'object' ? payload.config : null)
       if (info) {
@@ -452,8 +506,15 @@ export function createWorkbenchPanel(React) {
     const refresh = React.useCallback(
       async (target) => {
         const requested = typeof target === 'string' ? target.trim() : ''
-        if (requested) currentRootRef.current = requested
-        const isCurrent = () => alive.current && (!requested || sameProjectRoot(currentRootRef.current, requested))
+        if (requested && !sameProjectRoot(currentRootRef.current, requested)) {
+          projectContextVersion.current += 1
+          resetGoalEditorContext()
+          refreshDataRequestGate.current.invalidate()
+          currentRootRef.current = requested
+        }
+        const contextVersion = projectContextVersion.current
+        const requestId = stateRequestGate.current.begin()
+        const isCurrent = () => alive.current && stateRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && (!requested || sameProjectRoot(currentRootRef.current, requested))
         let applied = false
         if (alive.current) {
           setLoading(true)
@@ -476,7 +537,9 @@ export function createWorkbenchPanel(React) {
         } finally {
           if (isCurrent()) {
             setLoading(false)
-            if (!applied) currentRootRef.current = renderedRootRef.current
+            if (!applied && !sameProjectRoot(currentRootRef.current, renderedRootRef.current)) {
+              switchProjectContext(renderedRootRef.current)
+            }
           }
         }
       },
@@ -495,10 +558,14 @@ export function createWorkbenchPanel(React) {
 
     const loadResults = React.useCallback(async (target) => {
       const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = resultsRequestGate.current.begin()
+      const isCurrent = () => alive.current && resultsRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, requested)
       if (alive.current) setResultsLoading(true)
       try {
         const payload = await fetchResults(requested)
-        if (!alive.current) return payload
+        if (!isCurrent()) return payload
         if (payload && payload.ok !== false) {
           setResults(payload)
           setResultsError('')
@@ -507,19 +574,23 @@ export function createWorkbenchPanel(React) {
         }
         return payload
       } catch (problem) {
-        if (alive.current) setResultsError(networkMessage(problem))
+        if (isCurrent()) setResultsError(networkMessage(problem))
         return null
       } finally {
-        if (alive.current) setResultsLoading(false)
+        if (isCurrent()) setResultsLoading(false)
       }
     }, [])
 
     const loadContent = React.useCallback(async (target) => {
       const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = contentRequestGate.current.begin()
+      const isCurrent = () => alive.current && contentRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, requested)
       if (alive.current) setContentLoading(true)
       try {
         const payload = await fetchContent(requested)
-        if (!alive.current) return payload
+        if (!isCurrent()) return payload
         if (payload && payload.ok !== false) {
           setContent(payload)
           setContentError('')
@@ -528,19 +599,23 @@ export function createWorkbenchPanel(React) {
         }
         return payload
       } catch (problem) {
-        if (alive.current) setContentError(networkMessage(problem))
+        if (isCurrent()) setContentError(networkMessage(problem))
         return null
       } finally {
-        if (alive.current) setContentLoading(false)
+        if (isCurrent()) setContentLoading(false)
       }
     }, [])
 
     const loadFishbone = React.useCallback(async (target) => {
       const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = fishboneRequestGate.current.begin()
+      const isCurrent = () => alive.current && fishboneRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, requested)
       if (alive.current) setFishboneLoading(true)
       try {
         const payload = await fetchFishbone(requested)
-        if (!alive.current) return payload
+        if (!isCurrent()) return payload
         if (payload && payload.ok !== false) {
           setFishbone(payload)
           setFishboneError('')
@@ -549,10 +624,10 @@ export function createWorkbenchPanel(React) {
         }
         return payload
       } catch (problem) {
-        if (alive.current) setFishboneError(networkMessage(problem))
+        if (isCurrent()) setFishboneError(networkMessage(problem))
         return null
       } finally {
-        if (alive.current) setFishboneLoading(false)
+        if (isCurrent()) setFishboneLoading(false)
       }
     }, [])
 
@@ -563,13 +638,17 @@ export function createWorkbenchPanel(React) {
      */
     const loadZotero = React.useCallback(async (target, ribId, query, silent) => {
       const requested = typeof target === 'string' ? target.trim() : ''
-      if (!requested) return null
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = zoteroRequestGate.current.begin()
+      const isCurrent = () => alive.current && zoteroRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, requested)
       // v3.9 · 静默模式：后台自动刷新时不占用 loading 标记，
       // 面板不会每 20 秒闪一次「读取中」，只在数据真的变化时才重绘。
       if (alive.current && !silent) setZoteroLoading(true)
+      else if (alive.current && silent) setZoteroLoading(false)
       try {
         const payload = await fetchZotero(requested, ribId || '', query || '', '')
-        if (!alive.current) return payload
+        if (!isCurrent()) return payload
         if (payload && payload.ok !== false) {
           setZoteroData(payload)
           setZoteroError('')
@@ -578,22 +657,26 @@ export function createWorkbenchPanel(React) {
         }
         return payload
       } catch (problem) {
-        if (alive.current) {
+        if (isCurrent()) {
           setZoteroData({ ok: true, available: false, error: networkMessage(problem), items: [], linked: [] })
           setZoteroError('')
         }
         return null
       } finally {
-        if (alive.current && !silent) setZoteroLoading(false)
+        if (isCurrent() && !silent) setZoteroLoading(false)
       }
     }, [])
 
     const loadLeaderLog = React.useCallback(async (target) => {
       const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = leaderLogRequestGate.current.begin()
+      const isCurrent = () => alive.current && leaderLogRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, requested)
       if (alive.current) setLeaderLogLoading(true)
       try {
         const payload = await fetchLeaderLog(requested)
-        if (!alive.current) return payload
+        if (!isCurrent()) return payload
         if (payload && payload.ok !== false) {
           setLeaderLog(payload)
           setLeaderLogError('')
@@ -602,20 +685,34 @@ export function createWorkbenchPanel(React) {
         }
         return payload
       } catch (problem) {
-        if (alive.current) setLeaderLogError(networkMessage(problem))
+        if (isCurrent()) setLeaderLogError(networkMessage(problem))
         return null
       } finally {
-        if (alive.current) setLeaderLogLoading(false)
+        if (isCurrent()) setLeaderLogLoading(false)
       }
     }, [])
 
     /** 刷新 /state，并按宿主能力顺带刷新 /results、/content、/fishbone、/leader-log。 */
     const refreshStateAndData = async (target) => {
-      const payload = await refresh(target)
-      const root = rootFromPayload(payload, target) || rootPath
-      if (resultsAvailable) await loadResults(root)
-      if (contentAvailable) await loadContent(root)
+      const requested = typeof target === 'string' ? target.trim() : rootPath
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = refreshDataRequestGate.current.begin()
+      const isCurrent = () => alive.current && refreshDataRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, requested)
+      const payload = await refresh(requested)
+      if (!isCurrent()) return payload
+      const root = rootFromPayload(payload, requested) || requested || rootPath
+      if (!isCurrent()) return payload
+      if (resultsAvailable) {
+        await loadResults(root)
+        if (!isCurrent()) return payload
+      }
+      if (contentAvailable) {
+        await loadContent(root)
+        if (!isCurrent()) return payload
+      }
       await loadFishbone(root)
+      if (!isCurrent()) return payload
       await loadLeaderLog(root)
       return payload
     }
@@ -920,6 +1017,7 @@ export function createWorkbenchPanel(React) {
           return { ok: false, payload }
         }
         let finished = payload.run || null
+        if (finished && alive.current) setRun(finished)
         if (payload.run && payload.run.id) {
           finished = await settleRun(payload.run.id, (tick) => {
             if (alive.current) setRun(tick)
@@ -928,10 +1026,15 @@ export function createWorkbenchPanel(React) {
         }
         await refreshStateAndData(target)
         await loadRuns()
-        if (finished && finished.status === 'failed') {
-          const detailText = finished.stderr || finished.stdout || ''
-          setError(`网络操作失败：${String(detailText)}`)
-          return { ok: false, run: finished }
+        if (!finished || finished.status !== 'succeeded') {
+          if (finished && finished.status === 'failed') {
+            const detailText = finished.stderr || finished.stdout || ''
+            setError(`网络操作失败：${String(detailText) || '请检查运行记录'}`)
+          } else {
+            const runId = (finished && finished.id) || (payload.run && payload.run.id)
+            setError(`网络操作结果尚未确认${runId ? `（运行 ${runId}）` : ''}；请检查运行记录后再重试`)
+          }
+          return { ok: false, run: finished || payload.run || null }
         }
         return { ok: true, run: finished }
       } catch (problem) {
@@ -1078,12 +1181,8 @@ export function createWorkbenchPanel(React) {
       setSelectedModule(id)
       if (view === 'fishbone' && conversationNode) {
         if (ribs.length > 0) {
+          // The selected-module effect owns the fetch and its generation guard.
           setSelectedRib(ribs[0].id)
-          fetchBranchWork(rootPath, id, ribs[0].id).then((payload) => {
-            if (alive.current && payload && payload.ok) {
-              setRibWorkData(payload)
-            }
-          }).catch(() => {})
         } else {
           setSelectedRib(null)
           setRibWorkData(null)
@@ -1118,18 +1217,20 @@ export function createWorkbenchPanel(React) {
       if (!modId || !brId) return
       // v2.7：整页会话视图取代弹窗；请求序号守卫：快速切换分支时丢弃过期响应
       const requestId = ++sessionRequestId.current
+      const targetRoot = rootPath
+      const isCurrent = () => alive.current && requestId === sessionRequestId.current && sameProjectRoot(currentRootRef.current, targetRoot)
       setSessionView({ module: modId, branch: brId, data: null, error: '' })
       setOpenSections({ brief: true })
       try {
-        const payload = await fetchBranchWork(rootPath, modId, brId)
-        if (!alive.current || requestId !== sessionRequestId.current) return
+        const payload = await fetchBranchWork(targetRoot, modId, brId)
+        if (!isCurrent()) return
         if (payload && payload.ok) {
           setSessionView({ module: modId, branch: brId, data: payload, error: '' })
         } else {
           setSessionView({ module: modId, branch: brId, data: null, error: hostMessage(payload) || '读取工作区失败' })
         }
       } catch (problem) {
-        if (alive.current && requestId === sessionRequestId.current) {
+        if (isCurrent()) {
           setSessionView({ module: modId, branch: brId, data: null, error: networkMessage(problem) })
         }
       }
@@ -1144,35 +1245,68 @@ export function createWorkbenchPanel(React) {
      * 旧宿主没有该路由时降级：只显示「当前 goal」，不显示编辑器，并明确提示。
      */
     const openGoalCard = async () => {
-      setGoalOpen(false)
-      onSelectGoalSession()
-      return
+      const requestId = goalCardRequestGate.current.begin()
+      const target = rootPath
+      const isCurrentRequest = () =>
+        alive.current &&
+        goalCardRequestGate.current.isCurrent(requestId) &&
+        sameProjectRoot(currentRootRef.current, target)
+      // Editor is a middle/right-pane overlay; preserve branch selection/data.
       setGoalOpen(true)
-      if (!rootPath) {
+      if (!target) {
+        const emptyDraft = { card: {}, layers: [] }
+        goalDraftRef.current = { project: '', draft: emptyDraft, dirty: false }
+        setGoalDraft(emptyDraft)
         setGoalMeta({ goal: '', missing: [], falsifiable: false, loaded: true })
+        setGoalBusy(false)
         return
       }
-      const target = rootPath
+      const cachedDraft = pendingGoalDraft(goalDraftCacheRef.current, target)
+      if (cachedDraft) {
+        goalDraftRef.current = cachedDraft
+        setGoalDraft(cachedDraft.draft)
+        if (cachedDraft.meta) setGoalMeta(cachedDraft.meta)
+      } else {
+        const emptyDraft = { card: {}, layers: [] }
+        goalDraftRef.current = { project: target, draft: emptyDraft, dirty: false }
+        setGoalDraft(emptyDraft)
+        setGoalMeta({ goal: '', missing: [], falsifiable: false, loaded: false })
+      }
       setGoalBusy(true)
       try {
         const payload = await fetchGoalCard(target)
-        if (!alive.current || !sameProjectRoot(currentRootRef.current, target)) return
+        if (!isCurrentRequest()) return
         if (payload && payload.ok) {
-          const draft = {
+          const remoteDraft = {
             card: payload.card && typeof payload.card === 'object' ? payload.card : {},
             layers: Array.isArray(payload.layers) ? payload.layers : [],
           }
-          goalDraftRef.current = { project: target, draft, dirty: false }
-          setGoalDraft(draft)
-          setGoalMeta({
+          // Use the live project cache/ref, never an older open's captured fallback.
+          const cachedNow = pendingGoalDraft(goalDraftCacheRef.current, target)
+          const liveEntry = goalDraftRef.current
+          const selectedEntry = selectGoalDraftForProject(cachedNow, liveEntry, remoteDraft, target)
+          const draft = selectedEntry.draft
+          const meta = {
+            project: target,
             goal: typeof payload.goal === 'string' ? payload.goal : '',
             missing: Array.isArray(payload.missing) ? payload.missing : [],
             falsifiable: Boolean(payload.falsifiable),
             loaded: true,
-          })
+          }
+          const entry = Object.assign({}, selectedEntry, { project: target, draft, meta })
+          goalDraftRef.current = entry
+          if (entry.dirty) storeGoalDraft(goalDraftCacheRef.current, entry)
+          else clearSavedGoalDraft(goalDraftCacheRef.current, target, goalDraftRef.current.draft)
+          setGoalDraft(draft)
+          setGoalMeta(meta)
         } else {
-          setGoalDraft({ card: {}, layers: [] })
-          setGoalMeta({ goal: '', missing: [], falsifiable: false, loaded: true })
+          const cachedNow = pendingGoalDraft(goalDraftCacheRef.current, target)
+          if (!cachedNow && goalDraftBelongsToProject(goalDraftRef.current, target) && !goalDraftRef.current.dirty) {
+            const emptyDraft = { card: {}, layers: [] }
+            goalDraftRef.current = { project: target, draft: emptyDraft, dirty: false }
+            setGoalDraft(emptyDraft)
+          }
+          setGoalMeta((previous) => previous.loaded ? previous : { project: target, goal: '', missing: [], falsifiable: false, loaded: true })
           const message = hostMessage(payload) || ''
           if (/未知路由|404/.test(message)) {
             setToast('当前宿主还不支持目标卡（需要 v3.10 宿主）')
@@ -1181,27 +1315,101 @@ export function createWorkbenchPanel(React) {
           }
         }
       } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
+        if (isCurrentRequest()) setError(networkMessage(problem))
       } finally {
-        if (alive.current) setGoalBusy(false)
+        if (isCurrentRequest()) setGoalBusy(false)
       }
     }
 
-    const closeGoalCard = () => setGoalOpen(false)
+    const closeGoalCard = () => {
+      goalCardRequestGate.current.invalidate()
+      setGoalOpen(false)
+      setGoalBusy(false)
+    }
+
+    const resetGoalEditorContext = () => {
+      goalCardRequestGate.current.invalidate()
+      goalSaveRequestGate.current.invalidate()
+      mainlineRequestGate.current.invalidate()
+      resultsRequestGate.current.invalidate()
+      contentRequestGate.current.invalidate()
+      fishboneRequestGate.current.invalidate()
+      zoteroRequestGate.current.invalidate()
+      leaderLogRequestGate.current.invalidate()
+      sessionRequestId.current += 1
+      ribWorkRequestId.current += 1
+      mainlineRequestRef.current = null
+      setGoalOpen(false)
+      setGoalBusy(false)
+      setGoalDraft({ card: {}, layers: [] })
+      setGoalMeta({ goal: '', missing: [], falsifiable: false, loaded: false })
+      goalDraftRef.current = { project: '', draft: { card: {}, layers: [] }, dirty: false }
+      setSelectedModule(null)
+      setSelectedRib(null)
+      setRibWorkData(null)
+      setSessionView(null)
+      setSessionDraft('')
+      setSessionSending(false)
+      setMainlinePlan(null)
+      setMainlineBusy(false)
+      setBusy((previous) => previous.startsWith('mainline-') ? '' : previous)
+      setResults(null)
+      setResultsLoading(false)
+      setResultsError('')
+      setContent(null)
+      setContentLoading(false)
+      setContentError('')
+      setFishbone(null)
+      setFishboneLoading(false)
+      setFishboneError('')
+      setZoteroData(null)
+      setZoteroLoading(false)
+      setLeaderLog(null)
+      setLeaderLogLoading(false)
+      setLeaderLogError('')
+    }
+
+    React.useEffect(() => {
+      if (!projectRootIdentityChanged(cleanedProjectContextRef.current, rootPath)) return
+      cleanedProjectContextRef.current = rootPath
+      resetGoalEditorContext()
+    }, [rootPath])
+
+    const switchProjectContext = (target) => {
+      const nextRoot = String(target || '').trim()
+      if (sameProjectRoot(currentRootRef.current, nextRoot)) return false
+      projectContextVersion.current += 1
+      resetGoalEditorContext()
+      stateRequestGate.current.invalidate()
+      refreshDataRequestGate.current.invalidate()
+      currentRootRef.current = nextRoot
+      cleanedProjectContextRef.current = nextRoot
+      return true
+    }
 
     /** 编辑一个卡字段（只改本地草稿，不落盘——落盘由 onSyncGoal / 失焦自动保存触发）。 */
     const changeGoalField = (key, value) => {
+      if (!goalDraftBelongsToProject(goalDraftRef.current, rootPath) || !sameProjectRoot(currentRootRef.current, rootPath)) {
+        setError('目标草稿与当前项目不匹配，请重新打开目标卡')
+        return
+      }
       const previous = goalDraftRef.current.draft
       const draft = {
         card: Object.assign({}, previous.card, { [key]: value }),
         layers: previous.layers.slice(),
       }
-      goalDraftRef.current = { project: rootPath, draft, dirty: true }
+      const entry = { project: rootPath, draft, dirty: true, meta: goalMeta }
+      goalDraftRef.current = entry
+      storeGoalDraft(goalDraftCacheRef.current, entry)
       setGoalDraft(draft)
     }
 
     /** 编辑某层的假设或翻转（同时存在 entry 里，key 是层 id）。 */
     const changeGoalLayer = (layerId, patch) => {
+      if (!goalDraftBelongsToProject(goalDraftRef.current, rootPath) || !sameProjectRoot(currentRootRef.current, rootPath)) {
+        setError('目标草稿与当前项目不匹配，请重新打开目标卡')
+        return
+      }
       const previous = goalDraftRef.current.draft
       const list = previous.layers.slice()
       const index = list.findIndex((entry) => entry && entry.id === layerId)
@@ -1209,7 +1417,9 @@ export function createWorkbenchPanel(React) {
       if (index >= 0) list[index] = merged
       else list.push(merged)
       const draft = { card: previous.card, layers: list }
-      goalDraftRef.current = { project: rootPath, draft, dirty: true }
+      const entry = { project: rootPath, draft, dirty: true, meta: goalMeta }
+      goalDraftRef.current = entry
+      storeGoalDraft(goalDraftCacheRef.current, entry)
       setGoalDraft(draft)
     }
 
@@ -1224,10 +1434,23 @@ export function createWorkbenchPanel(React) {
       }
       const settings = options && typeof options === 'object' ? options : {}
       const target = rootPath
+      const entry = goalDraftRef.current
+      if (!goalDraftBelongsToProject(entry, target) || !sameProjectRoot(currentRootRef.current, target)) {
+        setError('目标草稿与当前项目不匹配，请重新打开目标卡')
+        return
+      }
+      const saveKey = normalizeProjectRootIdentity(target)
+      if (goalSaveInFlightRef.current.has(saveKey)) {
+        setError('该项目已有目标保存进行中；当前草稿保留，请保存完成后重试')
+        return
+      }
+      goalSaveInFlightRef.current.add(saveKey)
+      const requestId = goalSaveRequestGate.current.begin()
+      const isCurrentSave = () => alive.current && goalSaveRequestGate.current.isCurrent(requestId) && sameProjectRoot(currentRootRef.current, target)
       setGoalBusy(true)
       setError('')
       try {
-        const draft = goalDraftRef.current.draft
+        const draft = entry.draft
         const payload = await postGoalCard({
           project: target,
           card: draft.card,
@@ -1235,27 +1458,35 @@ export function createWorkbenchPanel(React) {
           // syncGoal=false 只存卡（自动保存用），true 时把摘要写回 project.goal
           syncGoal: settings.syncGoal !== false,
         })
-        if (!alive.current || !sameProjectRoot(currentRootRef.current, target)) return
+        if (!isCurrentSave()) return
         if (payload && payload.ok) {
-          if (goalDraftRef.current.draft === draft) goalDraftRef.current.dirty = false
-          setGoalMeta({
+          const meta = {
+            project: target,
             goal: typeof payload.goal === 'string' ? payload.goal : goalMeta.goal,
             missing: Array.isArray(payload.missing) ? payload.missing : [],
             falsifiable: Boolean(payload.falsifiable),
             loaded: true,
-          })
+          }
+          const sameDraftSnapshot = goalDraftRef.current.draft === draft && goalDraftBelongsToProject(goalDraftRef.current, target)
+          if (sameDraftSnapshot) {
+            goalDraftRef.current.dirty = false
+            goalDraftRef.current.meta = meta
+            clearSavedGoalDraft(goalDraftCacheRef.current, target, draft)
+            setGoalMeta(meta)
+          }
           if (settings.toast !== false) {
             setToast(payload.goalSynced ? '研究目标已更新（已写回 project.goal）' : '好问题卡已保存')
           }
           // 目标写回后，项目流程左侧的目标卡片要跟着变
-          if (payload.goalSynced) await refreshStateAndData(rootPath)
-        } else {
+          if (payload.goalSynced) await refreshStateAndData(target)
+        } else if (isCurrentSave()) {
           setError(hostMessage(payload) || '保存好问题卡失败')
         }
       } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
+        if (isCurrentSave()) setError(networkMessage(problem))
       } finally {
-        if (alive.current) setGoalBusy(false)
+        goalSaveInFlightRef.current.delete(saveKey)
+        if (isCurrentSave()) setGoalBusy(false)
       }
     }
 
@@ -1409,6 +1640,10 @@ export function createWorkbenchPanel(React) {
      * 写成正式研究目标。
      */
     const startGoalDiscussion = async () => {
+      const target = rootPath
+      const contextVersion = projectContextVersion.current
+      const isCurrentContext = () => alive.current && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, target)
+      if (!target || !isCurrentContext()) return
       const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
       const prompt = buildGoalDiscussionPrompt({
         title: fishboneHead.title || (server && server.project && server.project.title) || '',
@@ -1420,7 +1655,10 @@ export function createWorkbenchPanel(React) {
         label: '研究目标讨论',
         contextText: prompt,
         alwaysInject: true,
+        contextVersion,
+        projectRoot: target,
       })
+      if (!isCurrentContext()) return
       if (goalSession) {
         setToast('研究目标讨论：已打开该目标专属会话，讨论提示词已写入输入框，按回车开始讨论')
         return
@@ -1436,6 +1674,7 @@ export function createWorkbenchPanel(React) {
       } catch {
         /* clipboard unavailable; show the complete prompt below */
       }
+      if (!isCurrentContext()) return
       if (copied) {
         setToast('未能创建或确认研究目标专属会话；讨论提示词已复制，请打开并绑定目标会话后手动粘贴')
       } else {
@@ -1484,22 +1723,32 @@ export function createWorkbenchPanel(React) {
     }
 
     React.useEffect(() => {
+      const requestId = ++ribWorkRequestId.current
+      const targetRoot = rootPath
+      const isCurrentRequest = () =>
+        alive.current &&
+        ribWorkRequestId.current === requestId &&
+        sameProjectRoot(currentRootRef.current, targetRoot)
       const ribs = fishbone && Array.isArray(fishbone.ribs) ? fishbone.ribs : []
-      const ribId = selectedRib || (ribs[0] && ribs[0].id) || null
-      if (!ribId) return
-      const rib = ribs.find((r) => r.id === ribId)
-      if (rib && rib.module && rootPath) {
-        if (!ribWorkData || ribWorkData.branch?.id !== rib.id) {
-          fetchBranchWork(rootPath, rib.module, rib.id)
-            .then((payload) => {
-              if (alive.current && payload && payload.ok) {
-                setRibWorkData(payload)
-              }
-            })
-            .catch(() => {})
+      // Goal discussion is not a branch selection; do not silently fall back to ribs[0].
+      if (selectedModule === '__goal__') {
+        return () => {
+          if (ribWorkRequestId.current === requestId) ribWorkRequestId.current += 1
         }
       }
-    }, [selectedRib, fishbone, rootPath])
+      const ribId = selectedRib || (ribs[0] && ribs[0].id) || null
+      const rib = ribs.find((r) => r.id === ribId)
+      if (rib && rib.module && targetRoot && (!ribWorkData || ribWorkData.branch?.id !== rib.id)) {
+        fetchBranchWork(targetRoot, rib.module, rib.id)
+          .then((payload) => {
+            if (isCurrentRequest() && payload && payload.ok) setRibWorkData(payload)
+          })
+          .catch(() => {})
+      }
+      return () => {
+        if (ribWorkRequestId.current === requestId) ribWorkRequestId.current += 1
+      }
+    }, [selectedRib, selectedModule, fishbone, rootPath, ribWorkData])
 
     /**
      * 将分支上下文（意图、阶段主支、已接受输入、CONTEXT.md 快照）挂载并同步到会话中。
@@ -1803,6 +2052,7 @@ export function createWorkbenchPanel(React) {
         setError('请先填写 DAG 项目的绝对路径')
         return
       }
+      switchProjectContext(root)
       setProjectInput(root)
       setContentDetail(null)
       await refreshStateAndData(root)
@@ -1814,6 +2064,7 @@ export function createWorkbenchPanel(React) {
         setError('宿主未提供示例项目路径（research-dag/examples/early-phosphate 不存在）')
         return
       }
+      switchProjectContext(target)
       setProjectInput(target)
       setContentDetail(null)
       await refreshStateAndData(target)
@@ -1825,11 +2076,14 @@ export function createWorkbenchPanel(React) {
         setError('请先填写项目绝对路径，再保存配置')
         return
       }
+      switchProjectContext(root)
+      const requestId = configRequestGate.current.begin()
+      const isCurrent = () => alive.current && configRequestGate.current.isCurrent(requestId) && sameProjectRoot(currentRootRef.current, root)
       setBusy('config')
       setError('')
       try {
         const payload = await saveConfig(root)
-        if (!alive.current) return
+        if (!isCurrent()) return
         if (payload && payload.ok) {
           setConfig(payload.config && typeof payload.config === 'object' ? payload.config : { version: 1, projectRoot: root })
           await refreshStateAndData(root)
@@ -1837,9 +2091,9 @@ export function createWorkbenchPanel(React) {
           setError(hostMessage(payload) || '保存配置失败')
         }
       } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
+        if (isCurrent()) setError(networkMessage(problem))
       } finally {
-        if (alive.current) setBusy('')
+        if (isCurrent()) setBusy('')
       }
     }
 
@@ -1903,10 +2157,13 @@ export function createWorkbenchPanel(React) {
     const openProjectFromHub = async (targetRoot) => {
       const root = String(targetRoot || '').trim()
       if (!root) return
+      switchProjectContext(root)
+      const contextVersion = projectContextVersion.current
       setProjectInput(root)
       setContentDetail(null)
       setSessionView(null)
       await refreshStateAndData(root)
+      if (!alive.current || projectContextVersion.current !== contextVersion || !sameProjectRoot(currentRootRef.current, root)) return
       setView('fishbone')
       setToast(`已加载项目：${root}`)
     }
@@ -1943,6 +2200,7 @@ export function createWorkbenchPanel(React) {
       // 3. 若当前活跃项目就是被移除的项目，卸载上下文并清除持久化默认路径
       const removingActiveProject = sameProjectRoot(rootPath, targetProj.root)
       if (removingActiveProject) {
+        resetGoalEditorContext()
         setProjectInput('')
         setServer(null)
         setConfig(null)
@@ -2338,6 +2596,7 @@ export function createWorkbenchPanel(React) {
         } catch {}
         return next
       })
+      switchProjectContext(root)
       setProjectInput(root)
       setServer({ ok: true, project: created })
       setContent(null)
@@ -2844,40 +3103,6 @@ export function createWorkbenchPanel(React) {
       }
     }
 
-    const runAutoGraft = async () => {
-      setBusy('auto')
-      setError('')
-      try {
-        const payload = await postAction({ action: 'auto', project: rootPath })
-        if (!payload || payload.ok === false || !payload.run) {
-          setError(hostMessage(payload) || '自动回连失败')
-          return
-        }
-        setRun(payload.run)
-        const finished = await settleRun(payload.run.id, (tick) => {
-          if (alive.current) setRun(tick)
-        })
-        if (finished && finished.status === 'succeeded') {
-          const accepted = finished.json && Array.isArray(finished.json.accepted) ? finished.json.accepted.length : 0
-          const held = finished.json && Array.isArray(finished.json.skipped)
-            ? finished.json.skipped.filter((item) => item && item.code === 'HOLD_DECISION').length
-            : 0
-          setToast(
-            accepted > 0 || held > 0
-              ? `自动回连完成：回连 ${accepted} 根${held > 0 ? `，另有 ${held} 根等你拍板` : ''}`
-              : '没有可自动回连的分支',
-          )
-          await Promise.all([loadFishbone(rootPath), loadContent(rootPath)])
-        } else {
-          setError(hostMessage(finished) || '自动回连未成功')
-        }
-      } catch (problem) {
-        if (alive.current) setError(networkMessage(problem))
-      } finally {
-        if (alive.current) setBusy('')
-      }
-    }
-
     const openGraftDialog = (ribId, options = {}) => {
       const rib = (Array.isArray(fishbone && fishbone.ribs) ? fishbone.ribs : []).find((item) => item && item.id === ribId)
       if (!rib) return
@@ -3214,33 +3439,61 @@ export function createWorkbenchPanel(React) {
     /** 规划前落盘最新目标草稿；失败必须阻止用旧目标出方案。 */
     const saveLatestGoalDraft = async (target) => {
       const savedDraft = goalDraftRef.current
-      if (!goalMeta.loaded || !savedDraft.dirty || !sameProjectRoot(savedDraft.project, target)) return { ok: true }
-      const saved = await postGoalCard({
-        project: target,
-        card: savedDraft.draft.card,
-        layers: savedDraft.draft.layers,
-        syncGoal: true,
-      })
-      if (!saved || saved.ok !== true) return { ok: false, message: hostMessage(saved) || '保存最新研究目标失败' }
-      if (goalDraftRef.current.draft === savedDraft.draft) goalDraftRef.current.dirty = false
-      if (alive.current) {
-        setGoalMeta({
+      if (!savedDraft.dirty) return { ok: true }
+      if (!goalMeta.loaded) {
+        return { ok: false, message: '研究目标尚未成功加载；已编辑的草稿不会用于旧目标规划，请重新加载目标卡后再生成方案' }
+      }
+      if (!goalDraftBelongsToProject(savedDraft, target) || !sameProjectRoot(currentRootRef.current, target)) {
+        return { ok: false, message: '当前目标草稿不属于所选项目，请重新打开目标卡' }
+      }
+      const saveKey = normalizeProjectRootIdentity(target)
+      if (goalSaveInFlightRef.current.has(saveKey)) {
+        return { ok: false, message: '该项目已有目标保存进行中；请等待保存完成后再生成方案' }
+      }
+      goalSaveInFlightRef.current.add(saveKey)
+      const requestId = goalSaveRequestGate.current.begin()
+      const isCurrentSave = () => alive.current && goalSaveRequestGate.current.isCurrent(requestId) && sameProjectRoot(currentRootRef.current, target)
+      try {
+        const saved = await postGoalCard({
+          project: target,
+          card: savedDraft.draft.card,
+          layers: savedDraft.draft.layers,
+          syncGoal: true,
+        })
+        if (!isCurrentSave()) return { ok: false, message: '项目已切换或有更新的保存请求，已取消目标保存' }
+        if (!saved || saved.ok !== true) return { ok: false, message: hostMessage(saved) || '保存最新研究目标失败' }
+        const sameDraftSnapshot = goalDraftRef.current.draft === savedDraft.draft && sameProjectRoot(goalDraftRef.current.project, target)
+        if (!sameDraftSnapshot) {
+          return { ok: false, message: '保存期间研究目标又有修改；最新草稿已保留，请再次生成方案以确保使用最新目标' }
+        }
+        const meta = {
+          project: target,
           goal: typeof saved.goal === 'string' ? saved.goal : goalMeta.goal,
           missing: Array.isArray(saved.missing) ? saved.missing : [],
           falsifiable: Boolean(saved.falsifiable),
           loaded: true,
-        })
+        }
+        goalDraftRef.current.dirty = false
+        goalDraftRef.current.meta = meta
+        clearSavedGoalDraft(goalDraftCacheRef.current, target, savedDraft.draft)
+        if (alive.current) setGoalMeta(meta)
+        return { ok: true }
+      } catch (problem) {
+        return { ok: false, message: networkMessage(problem) }
+      } finally {
+        goalSaveInFlightRef.current.delete(saveKey)
       }
-      return { ok: true }
     }
 
     /** 请求一版方案（可带用户意见与上一版），只读，不写项目。 */
     const runMainlinePlan = async ({ target, feedback, previous }) => {
       if (mainlineRequestRef.current) return
       if (!alive.current || !sameProjectRoot(currentRootRef.current, target)) return
-      const request = { project: target, kind: 'plan' }
+      const contextVersion = projectContextVersion.current
+      const requestId = mainlineRequestGate.current.begin()
+      const request = { project: target, kind: 'plan', requestId }
       mainlineRequestRef.current = request
-      const isCurrent = () => alive.current && sameProjectRoot(currentRootRef.current, target)
+      const isCurrent = () => alive.current && mainlineRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, target)
       setMainlinePlan((previousPlan) => Object.assign({}, previousPlan || {}, {
         phase: 'planning', feedback: '', error: '', partial: null,
       }))
@@ -3287,10 +3540,12 @@ export function createWorkbenchPanel(React) {
         }))
         setToast(`AI 规划未完成：${message}`)
       } finally {
-        if (mainlineRequestRef.current === request) mainlineRequestRef.current = null
-        if (alive.current) {
-          setMainlineBusy(false)
-          setBusy((previousBusy) => previousBusy === 'mainline-plan' ? '' : previousBusy)
+        if (mainlineRequestRef.current === request) {
+          mainlineRequestRef.current = null
+          if (alive.current && isCurrent()) {
+            setMainlineBusy(false)
+            setBusy((previousBusy) => previousBusy === 'mainline-plan' ? '' : previousBusy)
+          }
         }
       }
     }
@@ -3364,9 +3619,11 @@ export function createWorkbenchPanel(React) {
         setToast('项目已切换，请重新打开方案讨论')
         return
       }
-      const request = { project: target, kind: 'create' }
+      const contextVersion = projectContextVersion.current
+      const requestId = mainlineRequestGate.current.begin()
+      const request = { project: target, kind: 'create', requestId }
       mainlineRequestRef.current = request
-      const isCurrent = () => alive.current && sameProjectRoot(currentRootRef.current, target)
+      const isCurrent = () => alive.current && mainlineRequestGate.current.isCurrent(requestId) && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, target)
       let succeeded = false
       let failure = ''
       let createdModules = []
@@ -3385,10 +3642,14 @@ export function createWorkbenchPanel(React) {
         if (!started || started.ok !== true || !started.run || !started.run.id) {
           throw new Error(hostMessage(started) || '创建未返回有效运行记录')
         }
-        setMainlineRun({ project: target, run: started.run })
+        if (isCurrent()) setMainlineRun({ project: target, run: started.run })
         const finished = await settleRun(started.run.id, (next) => {
           if (next && isCurrent()) setMainlineRun({ project: target, run: next })
         })
+        if (!isCurrent()) {
+          if (mainlineRequestRef.current === request) mainlineRequestRef.current = null
+          return
+        }
         const json = finished && finished.json && typeof finished.json === 'object' ? finished.json : {}
         createdModules = Array.isArray(json.createdModules) ? json.createdModules : []
         createdBranches = Array.isArray(json.createdBranches) ? json.createdBranches : []
@@ -3396,6 +3657,10 @@ export function createWorkbenchPanel(React) {
         if (!succeeded) failure = hostMessage(json) || hostMessage(finished) || '创建未完成，请检查运行记录'
       } catch (problem) {
         failure = networkMessage(problem)
+      }
+      if (!isCurrent()) {
+        if (mainlineRequestRef.current === request) mainlineRequestRef.current = null
+        return
       }
       let refreshedFishbone = null
       try {
@@ -3460,6 +3725,9 @@ export function createWorkbenchPanel(React) {
         setToast('请先打开或创建一个课题项目')
         return
       }
+      const contextVersion = projectContextVersion.current
+      const isCurrentContext = () => alive.current && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, target)
+      if (!isCurrentContext()) return
       if (!conversationNode || !hostService || !canStartChat) {
         openMainlinePlan()
         return
@@ -3470,10 +3738,13 @@ export function createWorkbenchPanel(React) {
       setSessionView(null)
       setMiddleTab('chat')
       const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
+      const currentGoalEntry = goalDraftBelongsToProject(goalDraftRef.current, target) ? goalDraftRef.current : null
+      const currentGoalMeta = goalDraftBelongsToProject({ project: goalMeta.project }, target) ? goalMeta : null
+      const currentGoalCard = currentGoalEntry && currentGoalEntry.draft ? currentGoalEntry.draft.card || {} : {}
       const prompt = buildMainlineDiscussionPrompt({
         title: fishboneHead.title || (server && server.project && server.project.title) || '',
-        goal: goalMeta.goal || (goalDraft.card && goalDraft.card.question) || '',
-        draft: (goalDraft.card && goalDraft.card.title) || '',
+        goal: (currentGoalMeta && currentGoalMeta.goal) || currentGoalCard.question || '',
+        draft: currentGoalCard.title || '',
         projectRoot: target,
         existingModules: getKnownModules().map((module) => ({
           id: module.id,
@@ -3486,7 +3757,10 @@ export function createWorkbenchPanel(React) {
         label: 'AI 主线创建',
         contextText: prompt,
         alwaysInject: true,
+        contextVersion,
+        projectRoot: target,
       })
+      if (!isCurrentContext()) return
       if (opened) {
         setToast('已打开研究目标原生会话：请在会话中讨论主线，明确确认后 AI 才会创建主支与分支')
         return
@@ -3978,7 +4252,31 @@ export function createWorkbenchPanel(React) {
     }, [hostService])
     // 订阅只负责触发重绘；当前会话每次渲染现取，避免快照滞后。
     React.useEffect(() => subscribeHostSession(refreshHostSession), [subscribeHostSession])
-    const hostSessionId = readHostSession()
+    const legacyHostSessionId = readHostSession()
+
+    /**
+     * 当前会话 id（Web 槽位路径）。
+     *
+     * 槽位入口只拿到标准 hooks，没有 desktopWorkbenches。官方判定「主视图当前会话」
+     * 的方式是读 sessions 列表里 retainedBy.mainView > 0 的那一条（见 ui-layout 的
+     * SessionTitle）。这里按同一判据取；旧整页框架路径仍优先用它自己的 currentSession。
+     */
+    const useSessionsHook = typeof injected.useSessions === 'function' ? injected.useSessions : null
+    const slotHostSessionId = useSessionsHook
+      ? useSessionsHook((state) => {
+          if (!state || !state.byId) return ''
+          let picked = ''
+          for (const [id, row] of Object.entries(state.byId)) {
+            if (row && row.retainedBy && Number(row.retainedBy.mainView) > 0) {
+              picked = id
+              break
+            }
+          }
+          return picked
+        })
+      : ''
+
+    const hostSessionId = legacyHostSessionId || (typeof slotHostSessionId === 'string' ? slotHostSessionId : '')
 
     /**
      * 是否已有绑定到本工作台的会话。
@@ -3988,6 +4286,10 @@ export function createWorkbenchPanel(React) {
      * 被工作台误判为「未连接」（正是用户看到的绿色提示与未连接并存）。
      */
     const sessionBound = (() => {
+      // Web 槽位路径：中栏用本插件声明的 session-maybe 子槽位渲染当前选中会话。
+      // 这条路径下没有 desktopWorkbenches 的 sessionBindings，只要渲染槽位就位，
+      // 就以宿主当前是否有选中会话来判定，避免永远显示「未连接」。
+      if (!hostService && conversationNode) return Boolean(hostSessionId)
       if (!hostService || !hostSessionId) return false
       const myId = getWorkbenchId()
       try {
@@ -4003,7 +4305,12 @@ export function createWorkbenchPanel(React) {
       }
     })()
 
-    /** 宿主是否提供「新建/连接会话」能力（不同版本方法名略有差异，逐个探测）。 */
+    /**
+     * 宿主是否提供「新建/连接会话」能力（不同版本方法名略有差异，逐个探测）。
+     *
+     * 只在整页框架路径（hostService）下成立：槽位路径没有会话绑定 API，
+     * 中栏直接渲染宿主当前选中的原生会话，不需要也不应该再给「新建会话」按钮。
+     */
     const canStartChat = Boolean(
       hostService && rootPath &&
         (typeof hostService.ensureSession === 'function' ||
@@ -4097,18 +4404,39 @@ export function createWorkbenchPanel(React) {
      */
     const openSessionForNode = React.useCallback(
       async (key, options = {}) => {
-        if (!hostService || !rootPath) return null
+        const targetRoot = String(rootPath || '').trim()
+        if (!hostService || !targetRoot) return null
         const normalized = typeof key === 'string' ? key.trim() : ''
         if (!normalized) return null
-        if (switchingSessionFor.current === normalized) return null
-        switchingSessionFor.current = normalized
+        const contextVersion = projectContextVersion.current
+        const isProjectCurrent = () =>
+          alive.current &&
+          projectContextVersion.current === contextVersion &&
+          sameProjectRoot(currentRootRef.current, targetRoot)
+        const token = { project: normalizeProjectRootIdentity(targetRoot), contextVersion, key: normalized }
+        const isCurrent = () => isProjectCurrent() && switchingSessionFor.current === token
+        const assertCurrent = () => {
+          if (!isCurrent()) {
+            const problem = new Error('会话操作已因项目切换而取消')
+            problem.code = 'E_STALE_SESSION_CONTEXT'
+            throw problem
+          }
+        }
+        const isStale = (problem) => problem && problem.code === 'E_STALE_SESSION_CONTEXT'
+        const pending = switchingSessionFor.current
+        if (pending && pending.project === token.project && pending.contextVersion === contextVersion && pending.key === normalized) return null
+        if (!isProjectCurrent()) return null
+        switchingSessionFor.current = token
         try {
           // ① 查已有绑定
           let bound = null
           try {
-            const got = await postRibOp({ project: rootPath, op: 'session-get', key: normalized })
+            assertCurrent()
+            const got = await postRibOp({ project: targetRoot, op: 'session-get', key: normalized })
+            assertCurrent()
             if (got && got.ok && got.sessionId) bound = got.sessionId
-          } catch {
+          } catch (problem) {
+            assertCurrent()
             /* 查不到就按未绑定处理 */
           }
           // 兼容旧版 key：`branch:<id>` → 现在带主支前缀 `branch:<module>/<id>`
@@ -4116,17 +4444,23 @@ export function createWorkbenchPanel(React) {
             const legacy = `branch:${normalized.split('/').pop()}`
             if (legacy !== normalized) {
               try {
-                const got = await postRibOp({ project: rootPath, op: 'session-get', key: legacy })
+                assertCurrent()
+                const got = await postRibOp({ project: targetRoot, op: 'session-get', key: legacy })
+                assertCurrent()
                 if (got && got.ok && got.sessionId) {
                   bound = got.sessionId
                   // 迁移到新 key，下次直接用
                   try {
-                    await postRibOp({ project: rootPath, op: 'session-bind', key: normalized, sessionId: bound })
-                  } catch {
+                    assertCurrent()
+                    await postRibOp({ project: targetRoot, op: 'session-bind', key: normalized, sessionId: bound })
+                    assertCurrent()
+                  } catch (problem) {
+                    assertCurrent()
                     /* 迁移失败也照常使用 */
                   }
                 }
-              } catch {
+              } catch (problem) {
+                assertCurrent()
                 /* ignore */
               }
             }
@@ -4134,9 +4468,12 @@ export function createWorkbenchPanel(React) {
 
           const myId = getWorkbenchId()
           const reveal = async (sessionId) => {
-            if (!sessionId) return
+            assertCurrent()
+            if (!sessionId) return false
             if (typeof hostService.commit === 'function') {
+              assertCurrent()
               await hostService.commit((state) => {
+                assertCurrent()
                 if (!state) return
                 const owner = state.sessionBindings?.[sessionId]
                 if (owner && owner !== myId) {
@@ -4147,11 +4484,26 @@ export function createWorkbenchPanel(React) {
                 state.sessionBindings[sessionId] = myId
                 state.recentSessions[myId] = sessionId
               })
+              assertCurrent()
             }
-            if (typeof hostService.showSession === 'function') await hostService.showSession(sessionId)
-            else if (typeof hostService.openSession === 'function') await hostService.openSession(sessionId)
-            else if (typeof hostService.ensureSession === 'function') await hostService.ensureSession({ sessionId })
-            else if (hostService.ctx?.uiWorkspace?.openSession) await hostService.ctx.uiWorkspace.openSession(sessionId)
+            if (typeof hostService.showSession === 'function') {
+              assertCurrent()
+              await hostService.showSession(sessionId)
+              assertCurrent()
+            } else if (typeof hostService.openSession === 'function') {
+              assertCurrent()
+              await hostService.openSession(sessionId)
+              assertCurrent()
+            } else if (typeof hostService.ensureSession === 'function') {
+              assertCurrent()
+              await hostService.ensureSession({ sessionId })
+              assertCurrent()
+            } else if (hostService.ctx?.uiWorkspace?.openSession) {
+              assertCurrent()
+              await hostService.ctx.uiWorkspace.openSession(sessionId)
+              assertCurrent()
+            }
+            return isCurrent()
           }
 
           const currentId = () => {
@@ -4168,28 +4520,36 @@ export function createWorkbenchPanel(React) {
            * 不等确认就提示「历史记录已恢复」，会出现绿色提示与「未连接」并存的假成功。
            */
           const waitForHostSession = async (sessionId, timeoutMs = 2500) => {
+            assertCurrent()
             if (!sessionId) return false
             const startedAt = Date.now()
             for (;;) {
+              assertCurrent()
               if (currentId() === sessionId) return true
               if (Date.now() - startedAt >= timeoutMs) return false
               await new Promise((done) => setTimeout(done, 100))
+              assertCurrent()
             }
           }
           const writeContextTo = async (target, text) => {
+            assertCurrent()
             if (typeof target !== 'string' || !target.trim() || !text) return false
             const sessionId = target.trim()
             for (let i = 0; i < 12 && currentId() !== sessionId; i += 1) {
               await new Promise((done) => setTimeout(done, 150))
+              assertCurrent()
             }
             // Do not write through any channel until the host confirms the target is active.
+            assertCurrent()
             if (currentId() !== sessionId) return false
             const body = String(text)
             const write = async (attempt = 0) => {
+              assertCurrent()
               if (currentId() !== sessionId) return false
               if (injectTextToComposer(body, sessionId)) return true
               if (attempt >= 6) return false
               await new Promise((done) => setTimeout(done, 130))
+              assertCurrent()
               return write(attempt + 1)
             }
             return write()
@@ -4197,8 +4557,10 @@ export function createWorkbenchPanel(React) {
 
           // ① 已绑定：直接切换并呈现历史，不注入、不覆盖任何上下文
           if (bound) {
+            assertCurrent()
             let stillExists = true
             try {
+              assertCurrent()
               const listed = hostService.ctx?.sessions?.list?.getSnapshot?.()
               const byId = listed && listed.byId ? listed.byId : null
               if (byId && Object.keys(byId).length > 0) {
@@ -4208,11 +4570,16 @@ export function createWorkbenchPanel(React) {
               stillExists = true
             }
             if (stillExists) {
-              await reveal(bound)
+              assertCurrent()
+              const revealed = await reveal(bound)
+              assertCurrent()
+              if (!revealed) return null
               refreshHostSession()
               const activated = await waitForHostSession(bound)
+              assertCurrent()
               refreshHostSession()
               if (!activated) {
+                assertCurrent()
                 setToast(
                   `${options.label || normalized}：已请求打开该节点已绑定的会话，但宿主尚未把该会话切到主视图；` +
                     `请确认会话存在后从左侧会话列表打开，或稍后再点一次`,
@@ -4221,8 +4588,11 @@ export function createWorkbenchPanel(React) {
               }
               let injected = false
               if (options.alwaysInject && options.contextText) {
+                assertCurrent()
                 injected = await writeContextTo(bound, options.contextText)
+                assertCurrent()
               }
+              assertCurrent()
               setToast(
                 options.alwaysInject
                   ? injected
@@ -4272,43 +4642,55 @@ export function createWorkbenchPanel(React) {
 
           const tryCreateSession = async () => {
             // ① 官方封装：ensureSession({folder}) —— 首选
-            if (typeof hostService.ensureSession === 'function' && rootPath) {
+            if (typeof hostService.ensureSession === 'function' && targetRoot) {
               try {
-                const created = await hostService.ensureSession({ folder: rootPath })
+                assertCurrent()
+                const created = await hostService.ensureSession({ folder: targetRoot })
+                assertCurrent()
                 const id = pickId(created)
                 if (id && id !== currentNow) return id
-              } catch {
+              } catch (problem) {
+                assertCurrent()
                 /* 落到下面的细粒度路径 */
               }
             }
             // ② 细粒度：按项目目录建/取工作区 → 建会话（同样不涉及目录选择框）
             const ctx = hostService.ctx
-            if (ctx && ctx.workspaces && ctx.sessions && rootPath) {
+            if (ctx && ctx.workspaces && ctx.sessions && targetRoot) {
               try {
-                const workspace = await ctx.workspaces.create({ path: rootPath })
+                assertCurrent()
+                const workspace = await ctx.workspaces.create({ path: targetRoot })
+                assertCurrent()
                 const workspaceId =
                   (workspace && (workspace.workspaceId || workspace.id)) || ''
                 if (workspaceId) {
+                  assertCurrent()
                   const created = await ctx.sessions.create({ workspaceId })
+                  assertCurrent()
                   const id = pickId(created)
                   if (id && id !== currentNow) return id
                 }
-              } catch {
+              } catch (problem) {
+                assertCurrent()
                 /* ignore */
               }
             }
             // ③ 最后才用自适应候选（含兼容旧宿主）
+            assertCurrent()
             const candidates = discoverSessionCreator()
             if (!Array.isArray(candidates)) return ''
             const score = (method) =>
               /create|new|spawn/i.test(method) ? 0 : /open|start|begin/i.test(method) ? 1 : 2
             for (const cand of candidates.slice().sort((a, b) => score(a.method) - score(b.method))) {
-              for (const args of [[], [{ folder: rootPath }], [rootPath]]) {
+              for (const args of [[], [{ folder: targetRoot }], [targetRoot]]) {
                 try {
+                  assertCurrent()
                   const created = await cand.target[cand.method](...args)
+                  assertCurrent()
                   const id = pickId(created)
                   if (id && id !== currentNow) return id
-                } catch {
+                } catch (problem) {
+                  assertCurrent()
                   /* 试下一种形态 */
                 }
               }
@@ -4316,38 +4698,52 @@ export function createWorkbenchPanel(React) {
             return ''
           }
 
+          assertCurrent()
           let created = ''
           try {
             created = await tryCreateSession()
-          } catch {
+            assertCurrent()
+          } catch (problem) {
+            assertCurrent()
             created = ''
           }
 
           if (created) {
             let savedBinding = false
             try {
-              const saved = await postRibOp({ project: rootPath, op: 'session-bind', key: normalized, sessionId: created })
+              assertCurrent()
+              const saved = await postRibOp({ project: targetRoot, op: 'session-bind', key: normalized, sessionId: created })
+              assertCurrent()
               savedBinding = Boolean(
                 saved && saved.ok === true && saved.key === normalized && saved.sessionId === created,
               )
-            } catch {
+            } catch (problem) {
+              assertCurrent()
               savedBinding = false
             }
             if (!savedBinding) {
+              assertCurrent()
               setToast(
                 `${options.label || normalized}：会话已创建，但节点绑定未能保存；未注入上下文，请检查项目状态后重试`,
               )
               return null
             }
-            await reveal(created)
+            assertCurrent()
+            const revealed = await reveal(created)
+            assertCurrent()
+            if (!revealed) return null
           }
 
           const activated = created ? await waitForHostSession(created) : false
+          assertCurrent()
           refreshHostSession()
           let injected = false
           if (activated && options.contextText) {
+            assertCurrent()
             injected = await writeContextTo(created, options.contextText)
+            assertCurrent()
           }
+          assertCurrent()
           if (created && activated) {
             setToast(
               injected
@@ -4367,10 +4763,10 @@ export function createWorkbenchPanel(React) {
           }
           return options.alwaysInject && options.contextText && !injected ? null : created || null
         } catch (problem) {
-          setToast(`打开原生对话失败：${networkMessage(problem)}`)
+          if (isCurrent() && !isStale(problem)) setToast(`打开原生对话失败：${networkMessage(problem)}`)
           return null
         } finally {
-          switchingSessionFor.current = ''
+          if (switchingSessionFor.current === token) switchingSessionFor.current = ''
         }
       },
       [hostService, injected.entry, rootPath, injectTextToComposer],
@@ -4402,11 +4798,10 @@ export function createWorkbenchPanel(React) {
       results,
       resultsLoading,
       resultsError,
-      autoEnabled,
       resultsAvailable,
       busy,
-      onAuto: () => execute({ action: 'auto' }),
       onSelect: openDetail,
+      onAction: openActionDialog,
       detail,
       onCloseDetail: closeDetail,
       onRetryDetail: openDetail,
@@ -4535,7 +4930,30 @@ export function createWorkbenchPanel(React) {
     }
 
     /* 项目流程视图的公共 props（三栏舞台与底部抽屉共用，避免两处参数漂移）。 */
+    const goalCardNode = goalOpen
+      ? renderGoalCardView(h, {
+          card: goalDraft.card,
+          layers: goalDraft.layers,
+          goal: goalMeta.goal,
+          missing: goalMeta.missing,
+          falsifiable: goalMeta.falsifiable,
+          busy: goalBusy || mainlineBusy,
+          onField: changeGoalField,
+          onLayer: changeGoalLayer,
+          onSyncGoal: syncGoalFromCard,
+          onCopyPrompt: async () => {
+            closeGoalCard()
+            setSelectedModule('__goal__')
+            setSelectedRib(null)
+            setRibWorkData(null)
+            await startGoalDiscussion()
+          },
+          onClose: closeGoalCard,
+        })
+      : null
+
     const fishboneCommonProps = {
+      goalCardNode,
       fishbone,
       loading: fishboneLoading,
       error: fishboneError,
@@ -4557,7 +4975,6 @@ export function createWorkbenchPanel(React) {
       onRefresh: () => loadFishbone(rootPath),
       onSprout: (moduleHint, fromRib) => openSproutDialog(moduleHint || selectedModule, fromRib),
       onSproutHere: (moduleId, fromRib) => openSproutDialog(moduleId, fromRib),
-      onAuto: runAutoGraft,
       onGraft: openGraftDialog,
       busy,
       conversationNode,
@@ -4646,24 +5063,6 @@ export function createWorkbenchPanel(React) {
     const fishboneNode = renderFishboneView(h, fishboneCommonProps)
     const fishboneStageNode = renderFishboneView(h, fishboneStageProps)
     const fishboneDrawerNode = renderFishboneView(h, fishboneDrawerProps)
-
-    /* v3.10 研究目标 · 好问题卡编辑器：打开时替换中栏舞台，右栏原生会话保留，
-     * 用户在同一个页面里「左边看目标结构、右边跟 AI 讨论」。 */
-    const goalCardNode = goalOpen
-      ? renderGoalCardView(h, {
-          card: goalDraft.card,
-          layers: goalDraft.layers,
-          goal: goalMeta.goal,
-          missing: goalMeta.missing,
-          falsifiable: goalMeta.falsifiable,
-          busy: goalBusy || mainlineBusy,
-          onField: changeGoalField,
-          onLayer: changeGoalLayer,
-          onSyncGoal: syncGoalFromCard,
-          onCopyPrompt: startGoalDiscussion,
-          onClose: closeGoalCard,
-        })
-      : null
 
     const leaderNode = renderLeaderLogView(h, {
       leaderLog,
@@ -4941,11 +5340,6 @@ export function createWorkbenchPanel(React) {
             h(
               'div',
               { className: 'rdw-drawer-acts', onClick: (e) => e.stopPropagation() },
-              h(
-                'button',
-                { type: 'button', className: 'btn sm', disabled: Boolean(busy), onClick: runAutoGraft },
-                '自动回连',
-              ),
               h(
                 'button',
                 {

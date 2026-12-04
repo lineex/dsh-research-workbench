@@ -20,6 +20,7 @@
  *   两个分支注册的是同一个 WorkbenchPanel 组件。
  */
 import { createWorkbenchPanel } from './WorkbenchPanel.js'
+import { createNativeConversationPane } from './components/NativeConversationPane.js'
 
 /** 侧栏图标（DAG 节点示意）。 */
 export function WorkbenchIcon(React) {
@@ -55,6 +56,7 @@ const DESCRIPTION =
 /** 创建 Cordis 客户端插件描述。 */
 export function createClientPlugin(React) {
   const BusinessPanel = createWorkbenchPanel(React)
+  const NativeConversationPane = createNativeConversationPane(React)
   const Icon = WorkbenchIcon(React)
 
   /**
@@ -244,19 +246,57 @@ export function createClientPlugin(React) {
       // （sidebar.panellist 出图标，main 出中央面板），业务行为不变。
       const slots = optional('slots')
       if (slots && typeof slots.register === 'function') {
+        const registerMain = (entry) => slots.inject('main', () => slots.register(entry, RegisteredPanel))
+
+        /**
+         * 中栏原生会话注册。
+         *
+         * 为什么不用「探测 ctx.uiRenderer」来决定：Cordis 的客户端 ctx 同样是代理，
+         * 读未在 inject 声明过的服务会抛错，探测结果恒为 false —— 那样原生会话
+         * 永远注册不上，中栏就一直停在「原生对话未连接」（正是用户报的问题）。
+         *
+         * 改用「先按完整结构注册，失败再降级」：
+         *   1. 渲染器 + session 作用域就绪 → 声明 session-maybe 子槽位，中栏嵌入原生会话；
+         *   2. 装配期抛错（缺 session 适配器的旧宿主）→ 退回不带子槽位的旧结构，
+         *      中栏由面板内引导接管，绝不让面板整体注册失败。
+         */
+        const mainEntry = {
+          name: 'main',
+          key: PANEL_KEY,
+          inject: () => ({ project: '', server: null, config: null }),
+          // scope=session-maybe：绑定「当前选中会话」，面板内可直接渲染嵌入式原生对话，
+          // 同时让面板拿到 sessions 标准 hooks 去读「主视图当前会话」。
+          scope: 'session-maybe',
+          children: { 'workbench.conversation': { kind: 'single', scope: 'session-maybe' } },
+        }
+
+        let nativeConversationReady = false
+        ctx.effect(
+          () => {
+            try {
+              const dispose = registerMain(mainEntry)
+              nativeConversationReady = true
+              return dispose
+            } catch (error) {
+              // 老宿主缺少 session 作用域适配器：降级为不带子槽位的注册。
+              console.warn(
+                '[dsh-research-workbench] 原生会话子槽位不可用，中栏回退为连接引导：',
+                error && error.message ? error.message : error,
+              )
+              return registerMain({ name: 'main', key: PANEL_KEY, inject: mainEntry.inject })
+            }
+          },
+          'dsh-research-workbench: main panel',
+        )
+
+        // 子槽位占用者：只把 conversation.content 工厂渲染成 React 节点。
+        // 注册顺序无关紧要——只有 main 的 children 声明成功，这个 owner 才会被渲染。
         ctx.effect(
           () =>
-            slots.inject('main', () =>
-              slots.register(
-                {
-                  name: 'main',
-                  key: PANEL_KEY,
-                  inject: () => ({ project: '', server: null, config: null }),
-                },
-                RegisteredPanel,
-              ),
+            slots.inject('workbench.conversation', () =>
+              slots.register({ name: 'workbench.conversation' }, NativeConversationPane),
             ),
-          'dsh-research-workbench: main panel',
+          'dsh-research-workbench: native conversation pane',
         )
         ctx.effect(
           () =>

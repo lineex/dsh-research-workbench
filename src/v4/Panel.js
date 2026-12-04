@@ -161,6 +161,7 @@ export function createV4Panel(React) {
           if (!run) return
           setRunning(run)
           const finalRun = await pollV4Run(run.id, {
+            project,
             onTick: (tick) => {
               if (alive.current) setRunning(tick)
             },

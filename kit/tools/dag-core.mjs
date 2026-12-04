@@ -3364,10 +3364,8 @@ export function cmdUnsubmit(args, ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 命令层 2c：accept 的校验/落盘拆分（手动 accept 与 dag auto 共用同一路径）
+// 命令层 2c：accept 的校验/落盘拆分（auto 只读预检仅复用校验，不得落盘）
 // ---------------------------------------------------------------------------
-
-const AUTO_ACCEPT_REASON = '自动通过：verify 全绿';
 
 /**
  * accept 的严格前置校验（只读，不落盘）：正文冻结、清单哈希、8 节、同 stream 决策前置。
@@ -3523,7 +3521,7 @@ export function cmdAccept(args, ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 命令层 2c：results（结果视图）/ auto（自动门控）—— PROTOCOL v1.3「结果优先」
+// 命令层 2c：results（结果视图）/ auto（只读预检）—— 结果须用户逐项确认
 // ---------------------------------------------------------------------------
 
 /** 按 Unicode 码点截断，避免切坏中文。 */
@@ -3735,7 +3733,7 @@ export function cmdResults(args, ctx) {
     }
   }
   if (lines.length === 0) {
-    lines.push('还没有已接受结果（可运行 dag auto 自动通过校验全绿的待确认项）');
+    lines.push('还没有已接受结果（待确认交接须用户逐项确认后单独 accept/graft；dag auto --dry-run 仅做只读预检）');
   }
   if (attention.length > 0) {
     lines.push(`需关注：${attention.length} 项校验问题（dag verify --json 查看详情）`);
@@ -3757,12 +3755,19 @@ export function cmdResults(args, ctx) {
 }
 
 /**
- * `auto [--dry-run] [--json]`：遍历 PROVISIONAL，严格校验全绿且无冲突则自动 accept。
- * 跳过项只报告、不改变状态；退出码始终 0（跳过不算失败）。
+ * `auto --dry-run [--json]`：仅对 PROVISIONAL 做只读预检，绝不自动接受。
+ * `accepted` 保留旧 dry-run 的候选列表语义；每项仍须用户明确确认后单独 accept/graft。
+ * 不带 --dry-run 时拒绝执行；预检跳过项不算失败。
  */
 export function cmdAuto(args, ctx) {
+  if (args.flags['dry-run'] !== true) {
+    throw new DagError(
+      'E_CONFIRM_REQUIRED',
+      '已禁用批量自动接受：每个交接须用户明确逐项确认后单独 accept/graft；只读预检请使用 dag auto --dry-run。',
+      EXIT.INVALID,
+    );
+  }
   const root = resolveProjectRoot(ctx.cwd, args.flags.root);
-  const dryRun = Boolean(args.flags['dry-run']);
   const { state, ledger } = loadProject(root);
   const provisional = (Array.isArray(ledger.handoffs) ? ledger.handoffs : [])
     .filter((entry) => entry && entry.status === 'PROVISIONAL' && typeof entry.path === 'string')
@@ -3782,7 +3787,7 @@ export function cmdAuto(args, ctx) {
         stream: rec.meta.stream,
         version: rec.meta.version,
       };
-      // v2.0 决策分权：含待人类决策的科学问题 → 挂起，不自动接受
+      // 保留旧 dry-run 分组；needs_decision=false 也只报告候选，仍须用户逐项确认
       const { sections } = analyzeHandoffBody(rec.doc.bodyLines);
       if (needsDecisionFor(rec.meta, sections)) {
         skipped.push({
@@ -3792,10 +3797,7 @@ export function cmdAuto(args, ctx) {
         });
         continue;
       }
-      const prepared = prepareAccept(root, state, ledger, rec);
-      if (!dryRun) {
-        applyAccept(root, state, ledger, rec, prepared, AUTO_ACCEPT_REASON, 'auto');
-      }
+      prepareAccept(root, state, ledger, rec);
       accepted.push(item);
     } catch (error) {
       const code = error instanceof DagError ? error.code : ERR.E002;
@@ -3806,21 +3808,10 @@ export function cmdAuto(args, ctx) {
     }
   }
 
-  // 有真实接受时刷新人类可读看板（与 report 一致；失败不影响已完成的接受）
-  if (!dryRun && accepted.length > 0) {
-    try {
-      internalReport(root, loadProjectState(root), ledger);
-    } catch {
-      /* 看板刷新失败不回收已接受的交接；verify 会暴露格式问题 */
-    }
-  }
-
-  const payload = { ok: true, dryRun, accepted, skipped };
+  const payload = { ok: true, dryRun: true, readOnly: true, requiresConfirmation: true, accepted, skipped };
   const firstLine = (text) => splitTrimmedLines(text).find((line) => line.length > 0) || '';
   const lines = [
-    dryRun
-      ? `预演（dry-run）：将自动通过 ${accepted.length} 条；跳过 ${skipped.length} 条`
-      : `自动通过 ${accepted.length} 条；跳过 ${skipped.length} 条`,
+    `只读预检（dry-run）：${accepted.length} 条通过校验；跳过 ${skipped.length} 条；未接受任何交接，仍须用户逐项确认后单独 accept/graft`,
   ];
   for (const item of skipped) {
     lines.push(`  跳过 ${item.path}：${item.code} ${firstLine(item.message)}`);
@@ -7362,7 +7353,7 @@ export const USAGE = `research-dag（PROTOCOL v${PROTOCOL_VERSION}）用法：
   dag report
   dag state set [--phase <phase>] [--goal <text>] [--next <text>]... [--blocker <text>]... [--clear-next] [--clear-blockers]
   dag results [--json]                     # 结果视图：按模块汇总已接受结果（STALE 会标出）
-  dag auto [--dry-run] [--json]            # 自动门控：仅 needs_decision=false 且校验全绿者；true → HOLD_DECISION 挂起
+  dag auto --dry-run [--json]              # 只读预检，不接受交接；每项须用户确认后单独 accept/graft
   dag compare <handoff1> <handoff2> [--json]  # 多方案并排对比（关键结果/限制/待决定/产物）
   dag sync-accepted                        # 幂等重建 <root>/accepted/<stream>/ 稳定投影
   dag review-compile [--branch <bId>] [--out <path>] [--json]  # 汇编 review-issues/*.md → Response_to_Reviewers.md
@@ -7794,6 +7785,24 @@ export function runSelftest(io = {}) {
   const writeHandoffBody = (rel, sectionTexts, manifestRows) =>
     writeHandoffBodyAt(projectDir, rel, sectionTexts, manifestRows);
   const readIn = (root, rel) => stripBom(fs.readFileSync(path.join(root, ...String(rel).split('/')), 'utf8'));
+  // 路径/目录与文件原始字节指纹：预检或拒绝必须不改 ledger、决策、交接、看板和 accepted/。
+  const snapshotIn = (root) => {
+    const entries = [];
+    const walk = (dir, prefix = '') => {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => cmpStr(a.name, b.name))) {
+        const rel = `${prefix}${item.name}`;
+        const abs = path.join(dir, item.name);
+        if (item.isDirectory()) {
+          entries.push([`${rel}/`]);
+          walk(abs, `${rel}/`);
+        } else {
+          entries.push([rel, sha256File(abs)]);
+        }
+      }
+    };
+    walk(root);
+    return JSON.stringify(entries);
+  };
   const writeIn = (root, rel, content) => {
     const file = path.join(root, ...String(rel).split('/'));
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -8524,7 +8533,7 @@ export function runSelftest(io = {}) {
       assertEqual(verified.data.checked.handoffs, 2, '两个 handoff 共存');
     });
 
-    scenario(18, 'auto 自动门控：全绿项接受、失败项保持 PROVISIONAL，dry-run 不写盘', () => {
+    scenario(18, 'auto 只读预检：拒绝批量接受，dry-run 不写盘，全绿项仍须逐项确认', () => {
       const projectAuto = path.join(base, 'proj-auto');
       const initResult = run(base, [
         'init',
@@ -8581,55 +8590,49 @@ export function runSelftest(io = {}) {
       // 篡改 B 的 outputs 文件 → 清单哈希失败
       writeIn(projectAuto, badOutput, 'term,hits\nphosphat*,999\n');
 
-      const ledgerBefore = readIn(projectAuto, 'control/ledger.json');
-      const stateBefore = readIn(projectAuto, 'control/PROJECT_STATE.json');
+      const before = snapshotIn(projectAuto);
       const dryRun = runJson(projectAuto, ['auto', '--dry-run']);
       assertEqual(dryRun.code, 0, `auto --dry-run 退出码应 0：${dryRun.out} ${dryRun.err}`);
       assertEqual(dryRun.data.ok, true, 'dry-run ok');
       assertEqual(dryRun.data.dryRun, true, 'dry-run 标记');
-      assertEqual(dryRun.data.accepted.length, 1, 'dry-run 报告将接受 1 条');
+      assertEqual(dryRun.data.readOnly, true, '只读标记');
+      assertEqual(dryRun.data.requiresConfirmation, true, '全部候选仍须逐项确认');
+      assertEqual(dryRun.data.accepted.length, 1, '兼容 accepted 字段仅报告 1 条预检候选');
+      assertEqual(dryRun.data.accepted[0].path, goodHandoff, '预检候选 path');
+      assertEqual(dryRun.data.accepted[0].module, 'lit', '预检候选 module');
+      assertEqual(dryRun.data.accepted[0].branch, 'b1', '预检候选 branch');
+      assertEqual(dryRun.data.accepted[0].stream, 'search-a', '预检候选 stream');
+      assertEqual(dryRun.data.accepted[0].version, 1, '预检候选 version');
       assertEqual(dryRun.data.skipped.length, 1, 'dry-run 报告跳过 1 条');
+      assertEqual(dryRun.data.skipped[0].path, badHandoff, 'skipped.path');
       assertEqual(dryRun.data.skipped[0].code, 'DAG-E005', 'dry-run 跳过原因 DAG-E005');
-      assertEqual(readIn(projectAuto, 'control/ledger.json'), ledgerBefore, 'dry-run 不写 ledger');
-      assertEqual(
-        readIn(projectAuto, 'control/PROJECT_STATE.json'),
-        stateBefore,
-        'dry-run 不写 PROJECT_STATE.json',
-      );
-      assertEqual(metaIn(projectAuto, goodHandoff).status, 'PROVISIONAL', 'dry-run 后全绿项仍 PROVISIONAL');
+      assertEqual(snapshotIn(projectAuto), before, 'dry-run 不改变项目文件/目录与原始字节');
+      const humanDryRun = run(projectAuto, ['auto', '--dry-run']);
+      assertEqual(humanDryRun.code, 0, '只读预检人类输出退出码 0');
+      assert(humanDryRun.out.includes('未接受任何交接') && humanDryRun.out.includes('逐项确认'), '输出不暗示自动接受');
+      assertEqual(snapshotIn(projectAuto), before, '人类模式预检也不写盘');
 
       const autoResult = runJson(projectAuto, ['auto']);
-      assertEqual(autoResult.code, 0, `auto 退出码应 0：${autoResult.out} ${autoResult.err}`);
-      assertEqual(autoResult.data.ok, true, 'auto ok');
-      assertEqual(autoResult.data.dryRun, false, 'auto dryRun=false');
-      assertEqual(autoResult.data.accepted.length, 1, 'auto 接受 1 条');
-      assertEqual(autoResult.data.skipped.length, 1, 'auto 跳过 1 条');
-      assertEqual(autoResult.data.accepted[0].path, goodHandoff, 'auto 接受全绿项');
-      assertEqual(autoResult.data.accepted[0].module, 'lit', 'accepted.module');
-      assertEqual(autoResult.data.accepted[0].branch, 'b1', 'accepted.branch');
-      assertEqual(autoResult.data.accepted[0].stream, 'search-a', 'accepted.stream');
-      assertEqual(autoResult.data.accepted[0].version, 1, 'accepted.version');
-      assertEqual(autoResult.data.skipped[0].path, badHandoff, 'skipped.path');
-      assertEqual(autoResult.data.skipped[0].code, 'DAG-E005', 'skipped.code');
+      assertEqual(autoResult.code, EXIT.INVALID, `auto 应拒绝：${autoResult.out} ${autoResult.err}`);
+      assertEqual(autoResult.data.ok, false, '非 dry-run 不成功');
+      assertEqual(autoResult.data.code, 'E_CONFIRM_REQUIRED', '拒绝批量接受的稳定错误码');
+      assertEqual(snapshotIn(projectAuto), before, '拒绝 auto 不改变 ledger/DECISIONS/交接/看板/accepted');
+      const humanAuto = run(projectAuto, ['auto']);
+      assertEqual(humanAuto.code, EXIT.INVALID, '人类模式同样拒绝批量接受');
+      assert(humanAuto.err.includes('E_CONFIRM_REQUIRED') && humanAuto.err.includes('逐项确认'), '错误提示逐项确认');
+      assertEqual(snapshotIn(projectAuto), before, '人类模式拒绝也不写盘');
+      assertEqual(metaIn(projectAuto, goodHandoff).status, 'PROVISIONAL', '全绿项仍 PROVISIONAL');
+      assertEqual(metaIn(projectAuto, badHandoff).status, 'PROVISIONAL', '失败项仍 PROVISIONAL');
 
-      const goodMeta = metaIn(projectAuto, goodHandoff);
-      assertEqual(goodMeta.status, 'ACCEPTED', 'auto 后全绿项 ACCEPTED');
-      assertEqual(goodMeta.decision_reason, '自动通过：verify 全绿', 'auto 理由固定');
-      assertEqual(metaIn(projectAuto, badHandoff).status, 'PROVISIONAL', 'auto 后失败项仍 PROVISIONAL');
-
-      const autoLedger = JSON.parse(readIn(projectAuto, 'control/ledger.json'));
-      const goodEntry = autoLedger.handoffs.find((entry) => entry.path === goodHandoff);
-      assertEqual(goodEntry.events[goodEntry.events.length - 1].action, 'ACCEPT', 'auto 写 ACCEPT 事件');
-      assertEqual(goodEntry.events[goodEntry.events.length - 1].by, 'auto', 'auto 事件 by=auto');
-      assert(
-        readIn(projectAuto, 'control/DECISIONS.md').includes('- 动作: ACCEPT'),
-        'auto 写 DECISIONS ACCEPT 条目',
-      );
-
-      // 失败项修复后 verify 通过（PROVISIONAL 不阻塞自动门控）
+      // 失败项修复后 verify 通过；只有明确逐项 accept 才能改变状态（同时准备下一场景）。
       writeIn(projectAuto, badOutput, badContent);
       const verified = runJson(projectAuto, ['verify']);
       assertEqual(verified.code, 0, `修复后 verify 应通过：${JSON.stringify(verified.data.issues)}`);
+      assertEqual(runJson(projectAuto, ['accept', goodHandoff, '--reason', '用户逐项确认检索 A']).code, 0, '逐项 accept 仍可用');
+      const goodEntry = JSON.parse(readIn(projectAuto, 'control/ledger.json')).handoffs.find((entry) => entry.path === goodHandoff);
+      assertEqual(metaIn(projectAuto, goodHandoff).status, 'ACCEPTED', '仅逐项 accept 后全绿项 ACCEPTED');
+      assertEqual(goodEntry.events[goodEntry.events.length - 1].by, 'main', '由逐项确认写 ACCEPT，不是 auto');
+      assertEqual(metaIn(projectAuto, badHandoff).status, 'PROVISIONAL', '另一项未确认，仍 PROVISIONAL');
     });
 
     scenario(19, 'results --json 契约：按 module+stream 汇总最新 ACCEPTED，与磁盘一致', () => {
@@ -8738,7 +8741,7 @@ export function runSelftest(io = {}) {
       assertEqual(blockedPayload && blockedPayload.code, ERR.E006, '阻断码 DAG-E006');
     });
 
-    scenario(21, '自动门控决策分权：needs_decision=true 挂起 HOLD_DECISION，false 全绿自动接受', () => {
+    scenario(21, '只读预检兼容决策分组：needs_decision 真/假均不接受，全部等待用户逐项确认', () => {
       const projectDecision = path.join(base, 'proj-decision');
       assertEqual(
         run(base, ['init', 'proj-decision', '--id', 'decision-project', '--title', '决策分权']).code,
@@ -8776,23 +8779,30 @@ export function runSelftest(io = {}) {
       for (const branchId of ['h1', 'h2', 'h3', 'h4']) {
         assertEqual(runJson(projectDecision, ['submit', paths[branchId]]).code, 0, `${branchId} submit`);
       }
-      const auto = runJson(projectDecision, ['auto']);
-      assertEqual(auto.code, 0, `auto 退出码 0：${auto.out} ${auto.err}`);
-      assertEqual(auto.data.accepted.length, 2, 'auto 接受 2 条 needs_decision=false');
-      const acceptedPaths = auto.data.accepted.map((item) => item.path).sort();
-      assertEqual(acceptedPaths.join(','), [paths.h2, paths.h3].sort().join(','), 'accepted = 推断 false + 显式 false');
-      assertEqual(auto.data.skipped.length, 2, 'auto 挂起 2 条 needs_decision=true');
-      const skippedPaths = auto.data.skipped.map((item) => item.path).sort();
+      const before = snapshotIn(projectDecision);
+      const preflight = runJson(projectDecision, ['auto', '--dry-run']);
+      assertEqual(preflight.code, 0, `预检退出码 0：${preflight.out} ${preflight.err}`);
+      assertEqual(preflight.data.readOnly, true, '预检只读');
+      assertEqual(preflight.data.requiresConfirmation, true, 'needs_decision=false 也须用户逐项确认');
+      assertEqual(preflight.data.accepted.length, 2, '预检候选 2 条 needs_decision=false，非实际接受');
+      const candidatePaths = preflight.data.accepted.map((item) => item.path).sort();
+      assertEqual(candidatePaths.join(','), [paths.h2, paths.h3].sort().join(','), '候选 = 推断 false + 显式 false');
+      assertEqual(preflight.data.skipped.length, 2, '预检挂起 2 条 needs_decision=true');
+      const skippedPaths = preflight.data.skipped.map((item) => item.path).sort();
       assertEqual(skippedPaths.join(','), [paths.h1, paths.h4].sort().join(','), 'skipped = 推断 true + 显式 true');
-      assert(auto.data.skipped.every((item) => item.code === 'HOLD_DECISION'), 'skipped 全为 HOLD_DECISION');
+      assert(preflight.data.skipped.every((item) => item.code === 'HOLD_DECISION'), 'skipped 全为 HOLD_DECISION');
       assert(
-        auto.data.skipped.every((item) => item.message.includes('待人类决策') && item.message.includes('挂起')),
+        preflight.data.skipped.every((item) => item.message.includes('待人类决策') && item.message.includes('挂起')),
         'HOLD_DECISION 提示人类决策',
       );
-      assertEqual(metaIn(projectDecision, paths.h1).status, 'PROVISIONAL', '待决策项保持 PROVISIONAL');
-      assertEqual(metaIn(projectDecision, paths.h2).status, 'ACCEPTED', '常规项 ACCEPTED');
-      assertEqual(metaIn(projectDecision, paths.h3).status, 'ACCEPTED', '显式 needs_decision=false 项 ACCEPTED');
-      assertEqual(metaIn(projectDecision, paths.h4).status, 'PROVISIONAL', '显式 needs_decision=true 项挂起');
+      assertEqual(snapshotIn(projectDecision), before, '所有决策分组预检均不改变项目');
+      const denied = runJson(projectDecision, ['auto']);
+      assertEqual(denied.code, EXIT.INVALID, '非 dry-run 不能批量接受常规项');
+      assertEqual(denied.data.code, 'E_CONFIRM_REQUIRED', '非 dry-run 稳定拒绝码');
+      assertEqual(snapshotIn(projectDecision), before, '拒绝后所有交接、决策和账本不变');
+      for (const handoff of Object.values(paths)) {
+        assertEqual(metaIn(projectDecision, handoff).status, 'PROVISIONAL', '真/假/推断/显式全部保持 PROVISIONAL');
+      }
     });
 
     scenario(22, '级联过期 STALE：上游升级 SUPERSEDED 后下游 depends_on 过期，status/list/results/verify 标出', () => {

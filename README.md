@@ -1,66 +1,63 @@
 # 研究项目工作台 v4 — 自动驾驶模式
 
 > **你只负责想法、任务、结果。其余流程交给 AI。**
-> 对话界面是 DSH 原生对话，工作台只是旁边的一块面板（想法 / 任务 / 结果）。
+> 保留 DSH 原生对话与仓库现有的三栏工作台；用户主要提供想法、任务并审阅结果。
 
 ---
 
-## 这次改了什么（以及为什么）
+## 自动推进流程，不替你做判断
 
-v3 的问题：每个流程动作都是你要亲手点的按钮 —— 建主支、开分支、写交接、回连、注入上下文。界面把「工程操作」暴露给了你，工作台从工具变成了负担。
-更麻烦的是**上下文**：v3 把每个节点的会话都绑定到工作台，一套四级继承注入逻辑极复杂，却仍然让主对话越来越长。
+v4 把建主支、开分支、写简报、提交交接等流程动作交给 AI；**不是把已有工作台换成一个简化聊天框**。GitHub 风格三栏布局、研究目标卡、Zotero 文献和 DSH 原生会话继续保留。
 
-v4 的做法：
+| 你负责 | AI 负责 |
+|---|---|
+| 提出想法与任务 | 读项目摘要，复用现有计划，按需建主支与分支 |
+| 讨论或修订研究问题 | 新题或改题时审计目标卡，写明竞争性解释与推翻条件 |
+| 查看进度与产物 | 在独立会话/子代理执行分支，维护项目文件并提交交接 |
+| 逐项确认或驳回结果 | 取得该项明确确认后回连；被驳回则按原因修改 |
 
-| 维度 | v3 | v4 |
-|---|---|---|
-| 谁推进流程 | 你点按钮 | AI 用 `rdw_*` 工具自己推进 |
-| AI 能做什么 | 只能出方案，不能落盘 | 能直接读项目、建主支、开分支、写交接 |
-| 对话界面 | 工作台自绘（`customFrame: true`） | **DSH 原生对话**（标准分栏，工作台只占左 34%） |
-| 项目记忆 | 聊天记录 + 会话绑定 | **项目文件**（`control/`、`modules/`），对话可随时丢弃 |
-| 分支执行 | 每个节点一个会话，手动进去推动 | 独立原生会话自动跑，只回传限长交接 |
-| 前端体积 | 960 KB | 44 KB |
-| 验证门禁 | 10 套（偏 UI 契约） | 4 套 / 355 项（宿主 169 + v4 引擎 126 + 客户端 53 + 端到端 7） |
+项目文件是进度与记忆的依据，聊天记录不是唯一副本；可以换新对话继续同一项目。
 
 ---
 
 ## 三条硬规则
 
-1. **上下文不爆炸。** 每个工具的输出都有硬上限（摘要 3500 字、工具结果 4000 字、交接要点 900 字），超了自动截断并标注「已省略」。AI 每次开工先读摘要，不靠翻聊天记录。项目记忆存文件，对话变长就换新的，进度不丢。
+1. **上下文不爆炸。** 摘要与工具文本有上限（分别 3500、4000 字符），交接按字段限长（关键结果 900 字符），超限自动截断。AI 在新任务开始或切换项目时读摘要；项目记忆存文件，不靠翻聊天记录。
 2. **分支隔离执行。** 分支任务在**独立原生会话**里跑（`ctx.sessionController.create → prompt → wait`），长日志留在那个会话里，只把结论带回来。
-3. **结果由你点头。** 分支跑完写交接，状态是「待确认」。只有你点「满意」才回连主线（`dag graft`）。AI 被明确禁止代替你确认。
+3. **结果逐项由你确认。** 每个分支交接独立审阅；只有你明确确认该项才回连主线（`dag graft`）。工作台不提供批量自动回连，AI 也不得替你确认。
 
 ---
 
 ## 装上试试
 
-### 方式 A：装到本机 Desktop profile（推荐）
+### 安装本地仓库
+
+在仓库目录先构建客户端：
 
 ```powershell
-# 1. 指向你正在开发的仓库（本机已有一条 v3 junction，先换掉）
-cd C:\Users\<你>\.dsh\profiles\desktop
-# 编辑 package.json，把 dsh-research-dag-workbench 那一行换成：
-#   "dsh-research-workbench": "link:D:/AIcodex/DAKE/dakesoftware/dsh-research-workbench"
-
-# 2. 重建 link
-pnpm install
-
-# 3. 完全退出并重启 DSH Desktop
+npm run build
 ```
 
-### 方式 B：离线包
+然后让 DSH 通过 `plugin_manager` 安装这个目录；`target` 换成你的仓库**绝对路径**：
 
-```bash
-npm pack                       # 产出 dsh-research-workbench-4.0.0.tgz
-# 在 DSH 设置里安装本地 tgz，然后完全重启
+```json
+{"action":"install_bundle","target":"D:\\path\\to\\dsh-research-workbench"}
 ```
+
+没有该工具时，使用 DSH **Plugins → Add plugin** 安装本地目录。安装会影响当前 profile 下的所有会话；不要手改 profile 的依赖、补丁或在 profile 目录运行 `pnpm install` 来代替插件管理器。
+
+需要分发时可在仓库运行 `npm pack` 生成离线包；发布前应检查包内入口和资源是否齐全，包版本以 [package.json](<package.json>) 为准。
 
 ### 验证装好了
 
-重启后：
-1. 打开任意研究项目，在原生对话里说「读一下项目摘要」——AI 应该调用 `rdw_project`。
-2. 左侧面板应出现三个页签：`💡 想法` / `🌿 任务` / `✅ 结果`。
-3. 右侧是**原生对话**（不是工作台自绘的聊天框）。
+按安装结果的 `application`、`warnings`、`nextStep` 处理；替换已安装代码后，完全退出并重启 DSH，再打开新会话验证：
+
+1. 在工作台选择并保存研究项目，在原生对话说「读一下项目摘要」——AI 应调用 `rdw_project`。
+2. 工作台仍是**左侧目标/主线与分支、中间分支工作区、右侧结果/产物/文献**的三栏布局，不是四页签托盘。
+3. 原生对话、`/` 指令、`@` 文件和技能仍可用；点目标卡打开编辑器，目标讨论有单独入口。
+4. 新交接应保持待确认，只有逐项审阅并确认后才回连。
+
+工具注册、槽位存在和离线测试通过都不等于真机界面验收；不要仅凭侧栏入口没变就断言新代码已加载。
 
 ---
 
@@ -68,39 +65,50 @@ npm pack                       # 产出 dsh-research-workbench-4.0.0.tgz
 
 | 工具 | action | 作用 |
 |---|---|---|
-| `rdw_project` | `summary` / `feed` / `goal` | 读限长摘要、读三页签数据、写研究目标 |
-| `rdw_task` | `plan` / `branch` / `directive` / `prompt` / `submit` | 落主支、幂等开分支、写任务简报、取开工提示、提交交接 |
-| `rdw_result` | `pending` / `detail` / `confirm` / `reject` | 看待确认、读要点、回连、驳回 |
-| `rdw_idea` | `add` / `list` | 记想法（落盘 `control/IDEAS.md`） |
+| `rdw_project` | `summary` / `feed` / `goal` | 读限长摘要、读想法/任务/结果数据、写研究目标 |
+| `rdw_task` | `plan` / `branch` / `directive` / `prompt` / `submit` | 落主支、幂等开分支、写任务简报、取开工提示、提交交接；不在工具调用内执行分支计算 |
+| `rdw_result` | `pending` / `detail` / `confirm` / `reject` | 看待确认、读要点；只有用户明确判断后才确认或驳回 |
+| `rdw_idea` | `add` / `list` | 记录值得保留的想法，不重复收录明确任务 |
+| `rdw_goal` | `read` / `write` | 新题或改题时维护好问题卡、假设审计与目标摘要 |
+| `rdw_lit` | `search` / `collections` / `mount` / `mounted` / `remove` | 检索本地 Zotero，把真实条目/合集挂到分支；不修改 Zotero 文库 |
 
-界面上你能做的事只有三件：**记想法**、**让分支在独立对话里跑**、**对结果满意/驳回**。
+日常协作的用户输入保持简单：**记录值得保留的想法**、**提出要推进的任务**、**审阅并确认/驳回结果**；项目结构与流程节点由 AI 维护。
 
 ---
 
 ## 你会经历的典型流程
 
 ```text
-1. 在原生对话里说：用 D:\research\my-study 这个项目，研究 ICU 低磷血症与补磷的因果效应
-   → AI: rdw_project(goal) 写入目标 → rdw_project(summary) 读现状 → rdw_idea(add) 记下你的原话
-2. 说：按这个目标开始推进
-   → AI: rdw_task(plan) 落 5 个主支 + 初始分支 → 各分支 rdw_task(directive) 写简报
-3. 说：先把队列定义这块跑出来
-   → AI: rdw_task(prompt) 取开工提示 → 在独立会话/子代理里执行 → 产出落到分支 outputs/
-4. 分支完成
-   → AI: rdw_task(submit) 提交交接（自动填 8 节 + 文件清单与 SHA-256）
-5. 面板「结果」页出现待确认卡片
-   → 你: 点「✅ 满意，回连主线」→ 立刻 graft 进主线
-   → 或点「驳回」+ 原因 → 分支按原因继续改（新版本 v2）
+0. 首次在工作台选择并保存一个研究项目；之后可在原生对话直接说任务，不必反复粘贴目录。
+1. 你：继续推进 ICU 低磷血症与补磷研究，先完成队列定义
+   → AI: 自动定位当前项目 → 读摘要 → 复用现有主支/分支；只在必要时更新目标或补充计划
+2. AI: 为该分支写简报与开工提示 → 在独立原生会话/子代理执行 → 产出落到分支 outputs/
+3. AI: 提交结构化交接与文件清单 → 工作台「结果」显示待确认
+4. 你：审阅后明确说满意/确认，或驳回并说明原因
+   → AI 才回连主线；驳回后按原因继续修改并提交新版本
 ```
+
+工具定位项目的顺序是：**显式 `root` → 会话所属研究项目（从 cwd 向上寻找项目标记）→ 工作台已保存项目 → 会话 cwd**。会话属于项目 A 时，不会被工作台中保存的项目 B 抢走；只有仍无法定位有效项目时才询问项目位置。
+
+新题或改题时，AI 先读写目标卡，给出至少两条竞争性解释和可观测的推翻条件；已有目标下的普通任务不必重做立项。明确的任务不会被重复塞入「想法」列表。文献任务先检索并挂载真实 Zotero 记录；连接失败时先启动 Zotero，不编造题录。
 
 ---
 
-## 与 v3 的关系
+## 与既有项目和界面的关系
 
-- **数据格式完全兼容。** `control/ledger.json`、`modules/`、`HANDOFF-*.md`、`CONTEXT.md` 都不变；`early-phosphate` 等既有项目直接打开，无需迁移。
-- **v3 的 CLI 全部保留。** `dag.mjs` 的 `plan/sprout/graft/spine/...` 仍然可用，只是不再是你的日常操作入口。
-- **v3 源码保留在 `src/legacy/`**，不参与打包。想回退就把 `tools/build-client.mjs` 的 `SOURCES` 换回去。
-- **v3 HTTP 接口（`/health`、`/content`、`/fishbone`…）全部保留**，只在最前面加了一段 `/v4/*` 路由。
+- **沿用 research-dag 项目结构。** 项目标记、主支/分支与交接文件仍是数据依据，既有项目无需为 v4 迁移。
+- **三栏界面就是当前生产构建。** [构建脚本](<tools/build-client.mjs>) 使用 `SOURCES` 装配 [WorkbenchPanel](<src/WorkbenchPanel.js>)、核心模块、组件和视图；不是只保存在旧源码里的回退选项。
+- [四页签参考实现](<src/v4/>) 与 [历史副本](<src/legacy/>) 不在生产 `SOURCES` 中；脚本里的 `TRAY_SOURCES` 不是面向用户的布局切换开关。
+- 宿主保留既有工作台路由并增加 `/v4/*`；默认前缀 `/research-workbench`，兼容旧前缀 `/research-dag-workbench`。CLI 与工程入口仍供诊断使用，不必成为日常操作。
+- **旧 `dag auto` 的批量接受已禁用**；只有 `dag auto --dry-run` 可作只读预检，不接受、投影或回连任何交接。技术校验通过不等于用户认可。
+
+### 原生对话与目标卡
+
+DSH 原生对话、`/` 指令、`@` 文件与技能照常可用。工作台读取同一套项目文件，底部还可查看分支列表与全局概览。点目标卡进入结构化编辑；需要与 AI 讨论时使用编辑器的独立讨论入口或原生对话，不把一次点击误作自动执行。
+
+### 宿主兼容
+
+客户端只在 `inject` 中声明实际需要的 `slots`，对可选服务逐项 try 探测：有 `desktopWorkbenches` 时走其注册路径，否则回退到 `main` 与 `sidebar.panellist` 槽位，不裸读未注入的 Cordis 代理属性。服务端工具、system prompt 和 `sessionController` 也均为可选能力，缺失时明确降级。包注入依赖必须与宿主匹配，不通过猜测包名或手写 profile 来修复。
 
 ---
 
@@ -109,22 +117,25 @@ npm pack                       # 产出 dsh-research-workbench-4.0.0.tgz
 ```text
 dsh-research-workbench/
 ├── lib/
-│   ├── host.js              # v3 宿主（原样保留）+ v4 挂载点（可选服务自动降级）
+│   ├── host.js              # 工作台 HTTP、配置、可选服务注入与 v4 挂载
+│   ├── client.js            # 生成的客户端产物，不直接编辑
 │   └── v4/
-│       ├── engine.mjs       # 唯一业务真源：CLI 调用 + control/ 读写 + 限长摘要
-│       ├── tools.mjs        # 4 个 rdw_* 工具（调 engine）
-│       ├── sessions.mjs     # 分支原生会话 create→prompt→wait
-│       ├── http.mjs         # /v4/* 路由（调 engine，与工具同语义）
-│       └── prompt.mjs       # 编排 system prompt 段（976 字）
+│       ├── engine.mjs       # 项目业务：CLI + 文件读写 + 限长摘要/交接
+│       ├── goal-zotero.mjs  # 目标卡与本地 Zotero
+│       ├── tools.mjs        # rdw_project/task/result/idea/goal/lit
+│       ├── sessions.mjs     # 隔离原生会话 create→prompt→wait
+│       ├── http.mjs         # /v4/*，复用业务引擎
+│       └── prompt.mjs       # AI 按需编排与用户确认约束
 ├── src/
-│   ├── v4/                  # 三页签面板（仅 4 个文件，44 KB bundle）
-│   └── legacy/              # v3 全部视图，不打包，仅留档
-├── kit/                     # research-dag 工具包（dag.mjs + examples）
-├── verify/
-│   ├── verify-host.mjs      # v3 宿主契约（159 项，回归保护）
-│   ├── verify-v4.mjs        # v4 引擎/工具/HTTP/会话（100 项）
-│   └── verify-v4-client.mjs # v4 客户端渲染与交互（45 项）
-└── V4-CONTRACT.md           # v4 实现契约（双半侧唯一口径）
+│   ├── WorkbenchPanel.js    # 生产三栏工作台
+│   ├── index.js             # 原生工作台注册与 slots 兼容入口
+│   ├── core/, components/, views/
+│   ├── v4/                 # 未参与生产构建的托盘参考实现
+│   └── legacy/             # 历史副本，不是当前生产来源
+├── tools/build-client.mjs  # SOURCES 决定生产客户端输入
+├── kit/                    # research-dag CLI 与示例
+├── verify/                 # 当前门禁；legacy/ 为历史验收
+└── V4-CONTRACT.md           # 当前实现边界与验收口径
 ```
 
 ---
@@ -132,54 +143,28 @@ dsh-research-workbench/
 ## 自检
 
 ```bash
-npm run build            # 重新装配 client bundle（幂等）
-npm run verify           # 四套门禁全绿（355 项）
-npm run verify:v4        # 只跑 v4 引擎/工具/HTTP
-npm run verify:client    # 只跑 v4 客户端
-npm run verify:e2e       # 只跑真实 HTTP 端到端（装配校验）
-npm run verify:legacy    # v3 旧门禁已归档到 verify/legacy/（随 src/legacy/ 留档）
+npm run build            # 按生产 SOURCES 重建客户端
+npm run pack:check       # 包元数据、入口、资源与客户端注册检查
+npm run verify           # package.json 中定义的当前离线门禁
+npm run verify:host      # 宿主路由与协议兼容
+npm run verify:v4        # 引擎、工具、HTTP 与会话编排
+npm run verify:client    # Cordis 代理上下文与客户端注册回归
+npm run verify:e2e       # 本地 HTTP/隔离执行装配测试，不是浏览器验收
+npm run verify:legacy    # 仅提示历史门禁位置，不运行旧套件
 ```
 
 ---
 
 ## 已知边界
 
-- **分支自动执行依赖宿主 `sessionController`。** 该服务在本机 DSH 存在，但插件拿到的 `ctx` 是否直接暴露它，需要真机确认。拿不到时 `/v4/run-branch` 会返回 `E_DEGRADED`，面板提示「让 AI 用子代理执行分支」——流程仍然能跑，只是分支跑在主对话的子代理树里。
-- **AI 的记忆边界靠工具约束，不靠模型自觉。** 提示段写死了「开工先读摘要」「不得代替用户确认」，但模型仍可能偶尔越界；`verify-v4.mjs` 对提示段文本和 `confirm` 状态机都有断言，改动提示段会被门禁挡住。
-- **`dag graft` 只接受 PROVISIONAL。** 这是真实状态机约束（实测踩坑）：已驳回的交接必须先改完重新提交新版本，不能直接回连。引擎会把 CLI 的晦涩错误翻译成可执行提示。
+- **分支自动执行依赖宿主 `sessionController`。** 服务不可用时，分支运行请求会明确降级，AI 应改用子代理执行；不能把“请求已创建”误报成已完成。
+- **当前生产客户端不等于真机界面已验收。** 离线构建/门禁只能证明源码装配、注册协议和代理上下文回归；安装替换后仍需重启 DSH，并在实际工作台核对三栏、原生对话和结果确认流。
+- **工具默认项目根有明确优先级，但显式 `root` 仍应谨慎使用。** 传入非 research-dag 目录会返回结构化错误，不应把普通 cwd 当成项目。
+- **`dag graft` 只接受 `PROVISIONAL`。** 已驳回交接需按原因修订并重新提交；校验通过、预检通过或 AI 的建议都不等于用户确认。
+- **Zotero 是本机只读依赖。** 搜索或挂载失败时先启动 Zotero；工作台不会联网补齐或伪造文献。
 
 ---
 
 ## License
 
 MIT
-
-## 界面（原生对话 + 自动驾驶面板）
-
-这两个要求是同一条设计：**对话留在宿主原生界面**，工作台只做旁路视图。
-
-- **原生「对话」仍是默认主面板**：DSH 的完整聊天界面，`/` 指令、`@` 文件、技能叠加
-  全部照常可用 —— 因为工作台不接管框架，技能能自由叠在对话里用。
-- **工作台是独立主面板**：点侧栏「研究项目工作台」切过去，看项目此刻的状态。
-  四个页签：`💡 想法` / `🌿 任务` / `✅ 结果` / `🎯 目标`。
-  看完点「新会话」或任一会话，即回到原生对话。
-- 两者靠 **rdw_\* 工具**打通：你在原生对话里说话（可叠加技能），AI 调工具推进项目；
-  工作台面板只读地显示进度与待你拍板的条目。
-
-### 为什么之前进不去（真机排查的三层问题）
-
-1. `inject` 里写了 `desktopWorkbenches` —— 那是外部插件 `dsh-desktop-workbenches`
-   提供的服务，本机 DSH 内置包全量 grep **0 命中**。Cordis 永远等待它，
-   `apply()` 一次都不执行 → 侧栏没有入口。
-2. 就算不写进 inject，`apply()` 开头裸读 `ctx.desktopWorkbenches` 也会抛
-   `cannot get property ... without inject`（Cordis 的 ctx 是代理），整个 apply
-   中断，后面的 `sidebar.panellist` / `main` 注册全部不执行。现在改为逐个 try 探测。
-3. `package.json` 的 `dsh.client.inject` 也指向那个不存在的包，改为真实存在的
-   `@deepseek-ai/dsh-client-ui-slots` / `dsh-client-locale` / `dsh-client-modules`。
-
-回归门禁 `verify/verify-v4-proxy-ctx.mjs` 用「读未 inject 服务即抛」的代理 ctx
-复现真机环境，断言 apply 不抛且两个槽位都注册成功。
-
-GitHub 原版三栏界面（鱼骨主线 + 嵌入式会话 + 结果面板）源码保留在 `src/legacy/`
-以及 `src/{core,components,views,WorkbenchPanel.js}`；把
-`tools/build-client.mjs` 的 `SOURCES` 换成 `LEGACY_SOURCES` 即可切回那套布局。

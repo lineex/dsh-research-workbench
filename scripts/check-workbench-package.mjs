@@ -58,9 +58,14 @@ const dsh = pkg.dsh && typeof pkg.dsh === 'object' ? pkg.dsh : null
 need(Boolean(dsh), '有 dsh 字段')
 need(Boolean(dsh && dsh.bundle && dsh.bundle.patch), 'dsh.bundle.patch 指向 cordis.patch.yml')
 need(Boolean(dsh && dsh.client && dsh.client.platform === 'web'), 'dsh.client.platform = web')
+const clientInject = dsh && dsh.client && Array.isArray(dsh.client.inject) ? dsh.client.inject : []
 need(
-  Boolean(dsh && dsh.client && Array.isArray(dsh.client.inject) && dsh.client.inject.includes('dsh-desktop-workbenches')),
-  'dsh.client.inject 含 dsh-desktop-workbenches（必须）',
+  clientInject.length > 0 && clientInject.every((name) => typeof name === 'string' && name.length > 0),
+  'dsh.client.inject 是非空服务包名数组',
+)
+need(
+  clientInject.includes('@deepseek-ai/dsh-client-ui-slots'),
+  'dsh.client.inject 含当前 Web UI slots 服务包',
 )
 
 // 依赖分类

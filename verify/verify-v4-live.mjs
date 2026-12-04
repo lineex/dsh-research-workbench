@@ -49,7 +49,7 @@ let last = null
 const dead = Date.now() + 120000
 while (runId && Date.now() < dead) {
   await new Promise((r) => setTimeout(r, 4000))
-  const q = await j(`${BASE}/v4/run?id=${runId}`)
+  const q = await j(`${BASE}/v4/run?id=${encodeURIComponent(runId)}&project=${encodeURIComponent(root)}`)
   last = q.body?.run
   if (!last) break
   if (['succeeded', 'failed', 'timeout', 'waiting'].includes(last.status)) break

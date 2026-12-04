@@ -878,22 +878,22 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         )
       : null,
     // 项目目标 · 研究总目标（有机 pebble 卡片 + 左侧重音竖条；右键打开项目目标菜单）
-    // v3.10：整卡可点 → 打开「研究目标 · 好问题」编辑器（八层审计 + good-question）
+    // 整卡可点 → 打开「研究目标 · 好问题」编辑器（八层审计 + good-question）；讨论入口保留在右键菜单。
     h(
       'div',
       {
         className: 'rdw-goal-card',
         role: 'button',
         tabIndex: 0,
-        title: '点击切到研究目标专属对话（含八层假设审计技能）；右键更多操作',
-        onClick: () => call(options.onSelectGoalSession || options.onOpenGoalCard),
+        title: '点击编辑研究目标与八层假设审计；右键开始讨论或查看更多操作',
+        onClick: () => call(options.onOpenGoalCard || options.onSelectGoalSession),
         onKeyDown: (event) => {
           if (!event) return
           // 内部「展开/收起」按钮的键盘事件不再触发整卡打开。
           if (event.target && event.currentTarget && event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             if (event.preventDefault) event.preventDefault()
-            call(options.onSelectGoalSession || options.onOpenGoalCard)
+            call(options.onOpenGoalCard || options.onSelectGoalSession)
           }
         },
         onContextMenu: (event) => emitContextMenu(options, event, { kind: 'head', head }),
@@ -1427,28 +1427,6 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             flex: 1,
             padding: '6px 0',
             borderRadius: 'var(--rdw-r-pebble-sm)',
-            border: '1px solid var(--rdw-warm-line)',
-            background: 'var(--rdw-organic-input)',
-            color: 'var(--rdw-organic-ink-2)',
-            fontSize: 11,
-            fontWeight: 500,
-            cursor: 'pointer',
-            transition: 'all .2s cubic-bezier(.4,0,.2,1)',
-          },
-          disabled: Boolean(options.busy),
-          title: '自动回连全部已满意的分支',
-          onClick: () => call(options.onAuto),
-        },
-        '自动回连',
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          style: {
-            flex: 1.3,
-            padding: '6px 0',
-            borderRadius: 'var(--rdw-r-pebble-sm)',
             border: 'none',
             background: 'var(--rdw-soil)',
             color: '#faf6f1',
@@ -1645,7 +1623,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
       )
     : null
 
-  const middlePane = h(
+  const sessionMiddlePane = h(
     'div',
     {
       className: 'rdw-pane-middle rdw-pane-focus',
@@ -2248,6 +2226,33 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         : null,
     ),
   )
+  const middlePane = options.goalCardNode
+    ? h(
+        'div',
+        {
+          className: 'rdw-pane-middle rdw-pane-focus rdw-goal-editor-pane',
+          style: {
+            margin: 0,
+            padding: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            minHeight: 0,
+            minWidth: 0,
+            overflow: 'hidden',
+            background: 'var(--rdw-focus-surface)',
+            border: '1px solid var(--rdw-focus-line)',
+            borderRadius: 'var(--rdw-r-blob)',
+            boxShadow: 'var(--rdw-focus-shadow)',
+          },
+        },
+        h(
+          'div',
+          { style: { flex: '1 1 auto', minHeight: 0, minWidth: 0, overflowY: 'auto' } },
+          options.goalCardNode,
+        ),
+      )
+    : sessionMiddlePane
+
   // 3. 右栏 · 结果面板（产物预览与合并）
   //    参照 EvoResearch 的检查器面板（evo-inspector）：纸面留白、衬线小标题、
   //    有机 pebble 产物条目、底部主操作按钮用陶土/石褐实色。
@@ -3313,8 +3318,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         ),
       )
     })(),
-    // 合并状态（底部固定区）
-    h(
+    // 合并状态（底部固定区）；研究目标不是分支，不提供回连操作。
+    !isGoalSelected ? h(
       'div',
       {
         style: {
@@ -3404,12 +3409,53 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         },
         '审核与合并设计',
       ),
-    ),
+    ) : null,
   )
 
   /* 三栏舞台内容：外壳 .rdw-stage 已是 CSS Grid 容器（左/中/右三列），
    * 这里直接返回三个 pane，不再自建网格——避免嵌套两层网格导致栏宽失配。 */
-  const stageChildren = [leftPane, middlePane, rightPane]
+  const goalEditorContextPane = options.goalCardNode
+    ? h(
+        'div',
+        {
+          className: 'rdw-pane right rdw-goal-context-pane',
+          'aria-label': '研究目标编辑说明',
+          style: {
+            margin: 0,
+            minWidth: 0,
+            padding: '14px 14px 12px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 9,
+            minHeight: 0,
+            background: 'var(--rdw-side-surface)',
+            backgroundImage: 'var(--rdw-organic-grain)',
+            border: '1px solid var(--rdw-side-line)',
+            borderRadius: 'var(--rdw-r-blob)',
+          },
+        },
+        h(
+          'div',
+          {
+            style: {
+              fontFamily: 'var(--rdw-font-serif)',
+              fontSize: 16.5,
+              fontWeight: 600,
+              letterSpacing: '-.01em',
+              color: 'var(--rdw-organic-ink)',
+            },
+          },
+          '研究目标编辑',
+        ),
+        h(
+          'div',
+          { style: { fontSize: 12, lineHeight: 1.65, color: 'var(--rdw-organic-ink-2)' } },
+          '请完善可回答的研究问题、至少两种竞争性解释，以及明确的可观测推翻条件。编辑期间暂时收起当前分支的产物与合并操作；关闭编辑器后恢复。',
+        ),
+      )
+    : null
+  const stageRightPane = goalEditorContextPane || rightPane
+  const stageChildren = [leftPane, middlePane, stageRightPane]
   // v3.5 快捷键与焦点：舞台本身可聚焦（tabIndex=0），键盘事件在这里统一捕获
   const stageWrapperProps = {
     className: 'rdw-fishbone-stage',
@@ -3440,7 +3486,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
     },
     leftPane,
     middlePane,
-    rightPane,
+    stageRightPane,
   )
   // standalone 场景也补快捷键包装
   return h(
@@ -4072,26 +4118,6 @@ export function renderFishboneView(h, props) {
         h(
           'div',
           { style: { ...row, gap: 6, flex: '0 0 auto' } },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'rdw-organic-btn',
-              style: {
-                padding: '5px 12px',
-                borderRadius: 'var(--rdw-r-pebble-sm)',
-                border: '1px solid var(--rdw-warm-line)',
-                background: 'var(--rdw-organic-input)',
-                color: 'var(--rdw-organic-ink-2)',
-                fontSize: 11,
-                fontWeight: 500,
-                cursor: 'pointer',
-              },
-              disabled: Boolean(busy),
-              onClick: () => call(options.onAuto),
-            },
-            '自动回连',
-          ),
           h(
             'button',
             {

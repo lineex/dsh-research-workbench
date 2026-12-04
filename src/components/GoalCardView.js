@@ -325,14 +325,15 @@ export function renderGoalCardView(h, props) {
               fontSize: 14,
               fontWeight: 700,
               color: 'var(--rdw-organic-ink)',
-              whiteSpace: 'nowrap',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
             },
           },
           '研究目标 · 好问题',
         ),
         h(
           'span',
-          { style: { fontSize: 11, color: 'var(--rdw-organic-ink-3)', whiteSpace: 'nowrap' } },
+          { style: { fontSize: 11, color: 'var(--rdw-organic-ink-3)', whiteSpace: 'normal', overflowWrap: 'anywhere' } },
           '八层假设审计 → 好问题卡 → 生成研究目标',
         ),
       ),
@@ -415,7 +416,7 @@ export function renderGoalCardView(h, props) {
         {
           style: {
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))',
+            gridTemplateColumns: 'repeat(auto-fit,minmax(min(240px,100%),1fr))',
             gap: 8,
           },
         },
