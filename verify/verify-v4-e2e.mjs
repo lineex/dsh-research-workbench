@@ -162,6 +162,50 @@ try {
     '可切回 observe（默认安全模式）',
   )
 
+  /* ------------------- 试点主动提示（/v4/notices，只读） ------------------- */
+
+  const noticesOff = await getJson(`/v4/notices?project=${encodeURIComponent(ROOT)}`)
+  check(noticesOff.status === 200 && noticesOff.json.ok === true, 'GET /v4/notices 200')
+  check(Array.isArray(noticesOff.json.notices), '提示结果必须是数组')
+  check(noticesOff.json.notices.length === 0, '未启用规则时不产生任何提示')
+
+  const pilot = await postJson('/v4/policy', {
+    project: ROOT,
+    mode: 'auto',
+    rules: [{ id: 'context-stale-notice' }],
+  })
+  check(pilot.json.ok === true, '可启用试点规则 context-stale-notice')
+
+  const noticesOn = await getJson(`/v4/notices?project=${encodeURIComponent(ROOT)}`)
+  check(
+    noticesOn.json.rules?.includes('context-stale-notice'),
+    '启用后 /v4/notices 报告生效规则',
+  )
+  check(
+    noticesOn.json.observeOnly === false,
+    'auto 模式下提示按正式提醒处理（observeOnly=false）',
+  )
+  check(
+    Array.isArray(noticesOn.json.notices) &&
+      noticesOn.json.notices.every((item) => typeof item.key === 'string' && typeof item.reason === 'string'),
+    '每条提示都带节点键与原因（结构化，不用自由文本推断）',
+  )
+
+  // 未知规则 id 不得进入生效列表（策略文件不能变成隐式权限）
+  const bogus = await postJson('/v4/policy', {
+    project: ROOT,
+    mode: 'auto',
+    rules: [{ id: 'context-stale-notice' }, { id: 'made-up-rule' }],
+  })
+  check(bogus.json.ok === true, '未知规则 id 不阻断策略写入（只是不生效）')
+  const noticesBogus = await getJson(`/v4/notices?project=${encodeURIComponent(ROOT)}`)
+  check(
+    !noticesBogus.json.rules.includes('made-up-rule'),
+    '未知规则 id 不得出现在生效规则里',
+  )
+
+  await postJson('/v4/policy', { project: ROOT, mode: 'observe', rules: [] })
+
   log(fails === 0 ? '\nE2E RESULT: ALL PASSED' : `\nE2E RESULT: ${fails} FAILED`)
 } finally {
   server.close()

@@ -20,6 +20,7 @@ import {
   ancestorChain,
   buildBranchLineage,
   buildGoalLineage,
+  computeContextStaleness,
   groupAcceptedByBranch,
   lineageFingerprint,
   oneLine,
@@ -294,6 +295,99 @@ const fpPending = lineageFingerprint(
   }),
 )
 assert.equal(fpPending, fp1, '未验收成果不得改变指纹（否则会无谓触发重新注入）')
+
+/* --------------- 10. 上下文过期判定（试点主动提示规则） --------------- */
+
+const DAY = 24 * 60 * 60 * 1000
+const T0 = Date.parse('2026-01-01T00:00:00.000Z')
+
+const staleState = {
+  modules: [
+    { id: 'M10', name: '方案' },
+    { id: 'M20', name: '检索' },
+  ],
+  branches: [
+    { id: 'A', module: 'M10' },
+    { id: 'B', module: 'M20' },
+    { id: 'B1', module: 'M20', parent: 'B' },
+  ],
+}
+const staleLedger = {
+  handoffs: [
+    {
+      module: 'M10',
+      branch: 'A',
+      stream: 'A',
+      version: 1,
+      status: 'ACCEPTED',
+      path: 'modules/M10/handoffs/HANDOFF-A-v1.md',
+      decided_at: new Date(T0).toISOString(),
+    },
+    {
+      module: 'M20',
+      branch: 'B',
+      stream: 'B',
+      version: 1,
+      status: 'ACCEPTED',
+      path: 'modules/M20/handoffs/HANDOFF-B-v1.md',
+      decided_at: new Date(T0 + 3 * DAY).toISOString(),
+    },
+  ],
+}
+
+// B1 的上下文比上游 B 的验收时间更早 → 过期
+const stale = computeContextStaleness({
+  state: staleState,
+  ledger: staleLedger,
+  contexts: {
+    'M20/B1': T0 + DAY, // 上游 B 在 T0+3d 验收，晚于它
+    'M20/B': T0 + 10 * DAY, // 自己比上游新，不过期
+    'M10/A': T0 + DAY, // 第一个主支没有上游，不过期
+  },
+})
+assert.equal(stale.length, 1, '只有 B1 过期（M10/A 无上游、M20/B 自己最新）')
+assert.equal(stale[0].key, 'M20/B1')
+assert.match(stale[0].reason, /上游成果 M20\/B v1/, '必须指出是哪条上游成果导致的')
+assert.equal(stale[0].newerAt, new Date(T0 + 3 * DAY).toISOString(), '必须给出上游验收时间')
+
+// 没有 CONTEXT.md 的分支不参与判定（不猜测）
+assert.deepEqual(
+  computeContextStaleness({ state: staleState, ledger: staleLedger, contexts: {} }),
+  [],
+  '缺少 CONTEXT.md 的 mtime 时不得产过期提示',
+)
+
+// 未验收成果不得触发提示
+const provisional = {
+  handoffs: [
+    ...staleLedger.handoffs.map((h) => ({ ...h, status: 'PROVISIONAL' })),
+  ],
+}
+assert.deepEqual(
+  computeContextStaleness({ state: staleState, ledger: provisional, contexts: { 'M20/B1': T0 + DAY } }),
+  [],
+  '未验收成果不能触发过期提示',
+)
+
+// 上限生效
+const many = computeContextStaleness({
+  state: { modules: [{ id: 'M10' }, { id: 'M20' }], branches: Array.from({ length: 5 }, (_, i) => ({ id: `X${i}`, module: 'M20' })) },
+  ledger: {
+    handoffs: [
+      {
+        module: 'M10',
+        branch: 'A',
+        version: 1,
+        status: 'ACCEPTED',
+        path: 'p',
+        decided_at: new Date(T0 + 5 * DAY).toISOString(),
+      },
+    ],
+  },
+  contexts: Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`M20/X${i}`, T0])),
+  limit: 2,
+})
+assert.equal(many.length, 2, 'limit 必须生效，避免一次刷出大量提示')
 
 console.log(
   'Node lineage checks passed: accepted-only inheritance, latest-version grouping, preceding/sibling/ancestor levels, root-to-parent order, bounded prompt, goal lineage without fabricated chain.',

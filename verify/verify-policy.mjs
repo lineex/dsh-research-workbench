@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 
 import {
   ACCEPT_MODES,
+  BUILTIN_RULES,
   DECISION_ACCEPT,
   DECISION_IGNORE,
   REPORT_BLOCKED,
@@ -22,10 +23,13 @@ import {
   REPORT_READY,
   REPORT_STATES,
   REPORT_WAITING,
+  RULE_EFFECT_NOTICE_ONLY,
   STRENGTH_EXPLICIT,
   STRENGTH_INFERRED,
   STRENGTH_NOT_ADMITTED,
   classifyStrength,
+  builtinRule,
+  noticeRules,
   createMandate,
   defaultPolicy,
   gate,
@@ -165,6 +169,28 @@ assert.equal(reportToRunStatus(REPORT_BLOCKED), 'waiting')
 assert.equal(reportToRunStatus(REPORT_READY), 'succeeded')
 assert.equal(reportToRunStatus(REPORT_FAILED), 'failed')
 assert.equal(reportToRunStatus(REPORT_DROPPED), 'cancelled')
+
+/* --------------------- 6. 试点规则：只读提示白名单 --------------------- */
+
+assert.deepEqual(
+  BUILTIN_RULES.map((rule) => rule.id),
+  ['context-stale-notice'],
+  '内置规则只有一条试点规则，且必须是白名单里的 id',
+)
+assert.equal(builtinRule('context-stale-notice').effect, RULE_EFFECT_NOTICE_ONLY, '试点规则只能是只读提示')
+assert.equal(builtinRule('made-up-rule'), null, '未登记的规则 id 必须取不到（防止策略文件变成隐式权限）')
+assert.equal(builtinRule(''), null)
+
+const withPilot = normalizePolicy({
+  version: 2,
+  mode: 'auto',
+  rules: [{ id: 'context-stale-notice' }, { id: 'made-up-rule' }],
+})
+assert.deepEqual(
+  noticeRules(withPilot).map((rule) => rule.id),
+  ['context-stale-notice'],
+  '只有白名单里的提示类规则会被启用，未知 id 一律忽略',
+)
 
 console.log(
   'Policy checks passed: deterministic strength, observe-mode recording, rule-gated inference, mandate revalidation on downgrade/rule removal, fixed report vocabulary with blocked≠failed.',
