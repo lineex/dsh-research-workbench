@@ -166,6 +166,17 @@ const submit = await engine.submitHandoff({
 })
 check(submit.ok && submit.handoff.status === 'PROVISIONAL', 'submitHandoff 提交后 PROVISIONAL', `submitHandoff 状态异常：${JSON.stringify(submit).slice(0, 200)}`)
 check(submit.handoff.path.includes('handoffs/HANDOFF-'), 'submitHandoff 路径合规', 'submitHandoff 路径异常')
+// 质量卡：六维确定性检查，供研究者确认前参考（不阻断提交）
+check(
+  submit.quality && Array.isArray(submit.quality.dimensions) && submit.quality.dimensions.length === 6,
+  'submitHandoff 返回六维质量卡',
+  `质量卡缺失：${JSON.stringify(submit.quality).slice(0, 120)}`,
+)
+check(
+  ['ready', 'attention', 'insufficient'].includes(submit.quality && submit.quality.level),
+  '质量卡给出可读结论等级',
+  `质量卡等级非法：${submit.quality && submit.quality.level}`,
+)
 
 const handoffText = fs.readFileSync(path.join(projectA, submit.handoff.path), 'utf8')
 check(handoffText.includes('E-value = 1.8'), '交接正文写入关键结果', '交接正文缺关键结果')
@@ -182,6 +193,11 @@ check(pending1.pending.length === 1, 'listPending 找到 1 条待确认', `listP
 const detail = engine.readHandoffDetail({ root: projectA, path: submit.handoff.path })
 check(detail.ok && detail.keyResults.includes('E-value'), 'readHandoffDetail 抽出关键结果', 'readHandoffDetail 失败')
 check(detail.keyResults.length <= 900, 'readHandoffDetail 限长', 'readHandoffDetail 超限')
+check(
+  detail.quality && detail.quality.dimensions.length === 6,
+  'readHandoffDetail 带回质量卡（确认前可核验）',
+  `详情缺质量卡：${JSON.stringify(detail.quality).slice(0, 120)}`,
+)
 
 // 驳回 → 再提交 → 满意
 const rejected = await engine.rejectHandoff({ root: projectA, handoff: submit.handoff.path, reason: '需要加 95% CI' })
