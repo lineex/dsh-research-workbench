@@ -132,6 +132,36 @@ try {
   )
   check(unknownBranch.status === 404 && unknownBranch.json.code === 'E_NOT_FOUND', '未知分支 -> 404 E_NOT_FOUND')
 
+  /* ---------------------- 准入策略（/v4/policy） ---------------------- */
+
+  const policyDefault = await getJson(`/v4/policy?project=${encodeURIComponent(ROOT)}`)
+  check(policyDefault.status === 200 && policyDefault.json.ok === true, 'GET /v4/policy 200')
+  check(
+    ['off', 'observe', 'auto'].includes(policyDefault.json.policy?.mode),
+    `默认策略模式合法（${policyDefault.json.policy?.mode}）`,
+  )
+
+  const before = Number(policyDefault.json.policy?.version) || 0
+  const policyWrite = await postJson('/v4/policy', { project: ROOT, mode: 'auto', rules: [{ id: 'r1', name: '例行检查' }] })
+  check(policyWrite.status === 200 && policyWrite.json.policy?.mode === 'auto', 'POST /v4/policy 可切到 auto')
+  check(
+    Number(policyWrite.json.policy?.version) === before + 1,
+    '改策略必须自增 version（授权记录据此判断过期）',
+  )
+  check(
+    policyWrite.json.policy?.rules?.length === 1 && policyWrite.json.policy.rules[0].id === 'r1',
+    '规则被保留',
+  )
+
+  const policyBad = await postJson('/v4/policy', { project: ROOT, mode: 'nope' })
+  check(policyBad.status === 200 && policyBad.json.ok === false && policyBad.json.code === 'E_PARAM', '非法 mode -> E_PARAM')
+
+  const policyRestore = await postJson('/v4/policy', { project: ROOT, mode: 'observe', rules: [] })
+  check(
+    policyRestore.json.ok === true && policyRestore.json.policy.mode === 'observe',
+    '可切回 observe（默认安全模式）',
+  )
+
   log(fails === 0 ? '\nE2E RESULT: ALL PASSED' : `\nE2E RESULT: ${fails} FAILED`)
 } finally {
   server.close()

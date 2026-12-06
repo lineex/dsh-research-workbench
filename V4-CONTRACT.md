@@ -133,3 +133,13 @@ npm run verify
 安装本地目录用 `plugin_manager install_bundle` 的绝对目录 target，或 DSH **Plugins → Add plugin**，不手改 profile 依赖/补丁。按安装结果处理下一步；替换已安装代码后完全重启 DSH，在新会话验证工具定位、三栏与目标编辑、原生对话、隔离执行和逐项确认。
 
 只有实际验证过的内容才能报告为通过；离线脚本、能力快照和槽位注册都不能单独证明已安装浏览器界面正确。
+
+## 9. 准入、授权与汇报（参考 dsh-superagent-prototype）
+
+工作台借鉴该项目的 Eval / Mandate / Report 三层，压成研究项目可用的最小版本（实现见 `lib/v4/policy.mjs`）：
+
+- **强度是确定性的，模型不能改写**：用户点名要求 = `explicit`；AI 推断 = `inferred`；其余 = `not_admitted`。机器人或外部来源永远不能构成明确要求。
+- **默认 observe**：推断性工作只记录「本可受理」，不执行。策略存 `control/rdw-policy.json`，`mode` ∈ `off / observe / auto`；`auto` 下仍需命中已启用规则才会受理。
+- **授权记录（Mandate）**：受理时记下策略版本、范围、强度、命中的规则。策略变化不立即撤销在跑的工作，但**恢复前要重新校验**：规则被删、模式降级、强度不足都会使推断性授权失效；明确要求不受 `off` 限制。
+- **汇报词表固定**：进展 / 等待 / 就绪 / 受阻 / 失败 / 无需处理。`blocked`（等人或等资源）与 `failed`（失败）必须分开，只有 `waiting` / `blocked` 才需要打扰研究者。
+- HTTP：`GET /v4/policy` 读策略，`POST /v4/policy` 改 `mode`/`rules`（version 自增，供授权过期判定）。
