@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="https://img.shields.io/badge/version-4.6.0-blue.svg" alt="Version 4.6.0" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-4.7.0-blue.svg" alt="Version 4.7.0" /></a>
   <a href="https://github.com/lineex/dsh-research-workbench"><img src="https://img.shields.io/badge/DeepSeek%20Harness-Official%20Plugin-green.svg" alt="DSH Plugin" /></a>
   <a href="CONTRACT.md"><img src="https://img.shields.io/badge/protocol-research--dag%20v1.3-orange.svg" alt="Protocol" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>

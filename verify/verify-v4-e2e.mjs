@@ -270,6 +270,43 @@ try {
   )
   check(Array.isArray(gates.json.items) && gates.json.items.length >= 1, '门禁逐条给出结果级检查')
 
+  /* ------------------ 确认绑定版本（/v4/approvals） ------------------ */
+
+  const approvalsEmpty = await getJson(`/v4/approvals?project=${encodeURIComponent(ROOT)}`)
+  check(approvalsEmpty.status === 200 && approvalsEmpty.json.ok === true, 'GET /v4/approvals 200')
+  check(Array.isArray(approvalsEmpty.json.approvals), '确认记录必须是数组')
+
+  const approvalRecord = await postJson('/v4/approval-record', {
+    project: ROOT,
+    target: { kind: 'result', id: 'M40/B40-01/main', version: 'v2', hash: 'a'.repeat(64) },
+    scope: 'result',
+    decision: 'accepted',
+    reason: '主分析采用加权 Cox',
+    by: '研究者',
+    dependsOn: [{ kind: 'cohort', id: 'cohort-v1', hash: 'v1' }],
+  })
+  check(approvalRecord.status === 200 && approvalRecord.json.ok === true, 'POST /v4/approval-record 记录确认')
+  check(approvalRecord.json.approval.valid === true, '信息齐全的确认应有效')
+
+  const approvalBad = await postJson('/v4/approval-record', {
+    project: ROOT,
+    target: { kind: 'result', id: 'x', version: 'v1' },
+    decision: 'accepted',
+    reason: 'r',
+    by: 'me',
+  })
+  check(
+    approvalBad.json.ok === false && approvalBad.json.code === 'E_PARAM',
+    '缺哈希/依赖的确认必须被拒绝（不能让旧批准套用到新结果）',
+  )
+
+  const approvalsAfter = await getJson(`/v4/approvals?project=${encodeURIComponent(ROOT)}`)
+  check(approvalsAfter.json.approvals.length >= 1, '确认记录可回读')
+  check(
+    approvalsAfter.json.approvals.every((item) => item.evaluation && typeof item.evaluation.stale === 'boolean'),
+    '每条确认都必须带「是否已过期」判定',
+  )
+
   const autoPlan = await getJson(`/v4/autoflow?project=${encodeURIComponent(ROOT)}`)
   check(autoPlan.status === 200 && autoPlan.json.ok === true, 'GET /v4/autoflow 200')
   check(autoPlan.json.mode === 'observe', '观察模式下只给计划')

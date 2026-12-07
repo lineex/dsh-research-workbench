@@ -188,3 +188,50 @@ HTTP：`GET /v4/runs`、`GET /v4/run-detail?id=`、`POST /v4/run-record`、
 `GET /v4/results`、`POST /v4/result-register`、`GET /v4/gates`。
 
 未纳入第一阶段：claims / reviews / releases / learning（依赖稿件结构，需真实项目先跑通）。
+
+## 12. 权限与状态契约（四类权限 + 确认绑定版本）
+
+实现 `lib/v4/authority.mjs`（纯函数）。补两个此前缺失的机制。
+
+### 12.1 四类任务权限
+
+不是「AI 做 / 人做」二分，而是用四个问题判定：
+
+> 规则是否明确？结果能否自动验证？失败是否可恢复？是否改变科学判断？
+
+| 权限 | 含义 | 判定 |
+|---|---|---|
+| `AUTO` | 确定性自动任务 | 前三项满足且**不改科学判断**；`canRunUnattended` 与 `isAuthoritative` 均为真 |
+| `AI_DRAFT` | AI 产出草稿，默认待审 | 前三项有任一不满足；产物**默认为非权威** |
+| `HUMAN_GATE` | 研究者确认 | **只要 `changesScience` 为真就是此档**，不被前三个条件覆盖 |
+| `BLOCKED` | 证据或前置条件不足 | 缺前置条件优先于一切；必须指出缺什么 |
+
+### 12.2 流程状态机
+
+`DRAFT → PROPOSED → HUMAN_APPROVED → EXECUTING → MACHINE_CHECKED → HUMAN_ACCEPTED → RELEASE_READY → HUMAN_FINALIZED`，任一非终态遇上游变化 → `STALE`。
+
+- **`HUMAN_APPROVED` / `HUMAN_ACCEPTED` / `HUMAN_FINALIZED` 只能由 `human` 触发**；`canTransition` 有双保险，`ai`/`system` 一律拒绝。
+- 不允许跳级（如 `DRAFT → HUMAN_ACCEPTED`）。
+- `STALE` 只能由 `system` 触发，恢复只能由 `human` 触发。
+- `aiCanProceed` 明确 AI 能在哪些状态继续推进。
+
+### 12.3 确认绑定版本
+
+`createApproval` 要求绑定：对象 + 版本 + 内容哈希 + 范围 + 决定 + 理由 + 确认人 + 时间 + **依赖的上游版本**。缺任一项 `valid=false`；`accepted` 类决定**必须**记录依赖版本。
+
+`evaluateApproval` 的过期规则：
+- 依赖哈希变化 → stale；
+- 依赖消失 → stale；
+- 确认时没记哈希 → **按 stale 处理**（宁可重审）；
+- **无关上游变化不影响本确认**（避免重复确认无关事项）。
+
+### 12.4 证据与决定必须分开
+
+`canMachineCheckReplaceHumanAccept()` 恒为 `false`；`evidenceLevelAfterMachineCheck()` 原样返回。
+机械检查通过只代表检查条件满足，不改变科学结论、不升级证据等级。
+
+### 12.5 接口
+
+`GET /v4/approvals`（含每条的有效性判定与 `staleCount`）、`POST /v4/approval-record`（信息不完整返回 `E_PARAM` + `problems`）。
+
+存储：`control/approvals.jsonl`（追加，不修改历史）。

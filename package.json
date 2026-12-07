@@ -1,6 +1,6 @@
 {
   "name": "dsh-research-workbench",
-  "version": "4.6.0",
+  "version": "4.7.0",
   "type": "module",
   "description": "自动驾驶式研究项目工作台：你只给想法和任务、只看结果；立项/拆主支/开分支/跑分析/写交接由 AI 用 rdw_* 工具推进。对话保持 DSH 原生界面，工作台只做侧边三栏（想法/任务/结果）。",
   "license": "MIT",
@@ -13,7 +13,7 @@
   "main": "./lib/host.js",
   "scripts": {
     "build": "node tools/build-client.mjs",
-    "verify": "node verify/verify-host.mjs && node verify/verify-v4.mjs && node verify/verify-v4-proxy-ctx.mjs && node verify/verify-v4-e2e.mjs && node verify/verify-ui-regressions.mjs && node verify/verify-panel-render.mjs && node verify/verify-native-conversation.mjs && node verify/verify-node-sessions.mjs && node verify/verify-node-lineage.mjs && node verify/verify-policy.mjs && node verify/verify-quality-card.mjs && node verify/verify-autoflow.mjs && node verify/verify-trigger.mjs && node verify/verify-evidence.mjs && node verify/verify-project-isolation.mjs",
+    "verify": "node verify/verify-host.mjs && node verify/verify-v4.mjs && node verify/verify-v4-proxy-ctx.mjs && node verify/verify-v4-e2e.mjs && node verify/verify-ui-regressions.mjs && node verify/verify-panel-render.mjs && node verify/verify-native-conversation.mjs && node verify/verify-node-sessions.mjs && node verify/verify-node-lineage.mjs && node verify/verify-policy.mjs && node verify/verify-quality-card.mjs && node verify/verify-autoflow.mjs && node verify/verify-trigger.mjs && node verify/verify-evidence.mjs && node verify/verify-authority.mjs && node verify/verify-project-isolation.mjs",
     "verify:host": "node verify/verify-host.mjs",
     "verify:v4": "node verify/verify-v4.mjs",
     "verify:client": "node verify/verify-v4-proxy-ctx.mjs",
