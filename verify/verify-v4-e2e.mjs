@@ -206,6 +206,29 @@ try {
 
   await postJson('/v4/policy', { project: ROOT, mode: 'observe', rules: [] })
 
+  /* ------------------- 自动编排（/v4/autoflow） ------------------- */
+
+  const autoPlan = await getJson(`/v4/autoflow?project=${encodeURIComponent(ROOT)}`)
+  check(autoPlan.status === 200 && autoPlan.json.ok === true, 'GET /v4/autoflow 200')
+  check(autoPlan.json.mode === 'observe', '观察模式下只给计划')
+  check(autoPlan.json.canExecute === false, '观察模式不得执行确定性步骤')
+  check(
+    autoPlan.json.plan && autoPlan.json.plan.next && typeof autoPlan.json.plan.next.kind === 'string',
+    '计划必须给出下一步（kind）',
+  )
+  check(
+    ['deterministic', 'model', 'human'].includes(autoPlan.json.plan.next.tier),
+    '下一步必须标注风险档位',
+  )
+
+  const autoRunObserve = await postJson('/v4/autoflow', { project: ROOT, execute: true })
+  check(autoRunObserve.status === 200 && autoRunObserve.json.ok === true, 'POST /v4/autoflow 200')
+  check(
+    Array.isArray(autoRunObserve.json.executed) && autoRunObserve.json.executed.length === 0,
+    '观察模式下不得执行任何步骤（只返回 deferred）',
+  )
+  check(Array.isArray(autoRunObserve.json.deferred), '未执行的步骤必须列在 deferred')
+
   log(fails === 0 ? '\nE2E RESULT: ALL PASSED' : `\nE2E RESULT: ${fails} FAILED`)
 } finally {
   server.close()
