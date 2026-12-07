@@ -46,6 +46,7 @@ import {
   fetchLeaderLog,
   fetchNodeLineage,
   fetchNotices,
+  fetchApprovals,
   fetchResults,
   fetchRuns,
   fetchState,
@@ -294,6 +295,11 @@ export function createWorkbenchPanel(React) {
      */
     const [notices, setNotices] = React.useState([])
     const [noticesObserveOnly, setNoticesObserveOnly] = React.useState(true)
+    /**
+     * 已过期的确认：上游（交接/队列/运行）变化后，旧批准不能再当有效。
+     * 只做展示，不自动撤销、不自动重新确认。
+     */
+    const [staleApprovals, setStaleApprovals] = React.useState([])
     const noticesRequestGate = React.useRef(createRequestGeneration())
     /** 已经补跑过的项目根：打开工作台时每个项目只敲一次自动推进。 */
     const autoflowTickedRef = React.useRef(new Set())
@@ -871,6 +877,29 @@ export function createWorkbenchPanel(React) {
       }
     }, [])
 
+    /**
+     * 读确认有效性。失败时清空——过期提示是辅助，不能扰乱主流程。
+     */
+    const loadApprovals = React.useCallback(async (target) => {
+      const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      try {
+        const payload = await fetchApprovals(requested)
+        if (!alive.current) return payload
+        if (payload && payload.ok !== false && Array.isArray(payload.approvals)) {
+          setStaleApprovals(
+            payload.approvals.filter((item) => item && item.evaluation && item.evaluation.stale === true),
+          )
+        } else {
+          setStaleApprovals([])
+        }
+        return payload
+      } catch {
+        if (alive.current) setStaleApprovals([])
+        return null
+      }
+    }, [])
+
     /** 刷新 /state，并按宿主能力顺带刷新 /results、/content、/fishbone、/leader-log。 */
     const refreshStateAndData = async (target) => {
       const requested = typeof target === 'string' ? target.trim() : rootPath
@@ -893,6 +922,8 @@ export function createWorkbenchPanel(React) {
       await loadFishbone(root)
       if (!isCurrent()) return payload
       await loadNotices(root)
+      if (!isCurrent()) return payload
+      await loadApprovals(root)
       if (!isCurrent()) return payload
       /**
        * 打开工作台时补跑一轮自动推进。
@@ -5354,6 +5385,8 @@ export function createWorkbenchPanel(React) {
       // 主动提示（只读）：点一条 → 选中对应节点并打开它的会话，触发上下文重新注入。
       notices,
       noticesObserveOnly,
+      // 已过期的确认（上游变化）：只展示，需研究者重新审阅。
+      staleApprovals,
       onOpenNotice: (notice) => {
         if (!notice || typeof notice !== 'object') return
         const moduleId = String(notice.module || '')

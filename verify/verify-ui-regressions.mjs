@@ -255,6 +255,36 @@ const graftNoQuality = renderGraftDialog(h, {
 })
 assert.doesNotMatch(JSON.stringify(graftNoQuality), /质量卡/, '没有质量卡时不应渲染空卡')
 
+// 已过期确认：必须出现在右栏，且给出原因（不能只显示一个红点）
+const staleStage = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M20' }], ribs: [], totals: {} },
+  selectedModule: 'M20',
+  staleApprovals: [
+    {
+      id: 'AP-1',
+      target: { kind: 'handoff', id: 'modules/M20/handoffs/HANDOFF-B20-01-v2.md', version: '2' },
+      evaluation: { stale: true, reasons: ['依赖已变化：handoff:modules/M10/handoffs/HANDOFF-A-v1.md'] },
+    },
+  ],
+})
+const staleBlock = findNode(staleStage, (node) => node.props && node.props.className === 'rdw-stale-approvals')
+assert.ok(staleBlock, '右栏应渲染「确认已过期」提示块')
+assert.match(JSON.stringify(staleBlock), /依赖已变化/, '过期确认必须给出原因')
+assert.match(JSON.stringify(staleBlock), /HANDOFF-B20-01-v2/, '必须指出是哪条确认过期')
+
+const noStaleStage = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M10' }], ribs: [], totals: {} },
+  selectedModule: 'M10',
+  staleApprovals: [],
+})
+assert.equal(
+  findNode(noStaleStage, (node) => node.props && node.props.className === 'rdw-stale-approvals'),
+  null,
+  '没有过期确认时不占空间',
+)
+
 console.log(
-  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card.',
+  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card; stale approval banner with reasons.',
 )

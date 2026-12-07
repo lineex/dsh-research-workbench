@@ -3176,6 +3176,56 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
     ),
     // v3.8 · 本分支的文献（Zotero 接入：搜索挂载 + 合集导入）
     zoteroPane,    // 整合：需要你拍板或处理
+    // 已过期的确认：上游变化后旧批准失效，必须重新审阅（只提示，不自动撤销）
+    Array.isArray(options.staleApprovals) && options.staleApprovals.length > 0
+      ? h(
+          'div',
+          {
+            className: 'rdw-stale-approvals',
+            style: {
+              padding: '7px 10px',
+              borderRadius: 'var(--rdw-r-pebble-sm)',
+              background: 'color-mix(in srgb,var(--rdw-tan) 12%,var(--rdw-organic-surface))',
+              border: '1px solid color-mix(in srgb,var(--rdw-tan) 32%,transparent)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            },
+          },
+          h(
+            'div',
+            { style: { ...row, gap: 5 } },
+            h('span', { style: { fontSize: 12.5 } }, '↻'),
+            h(
+              'strong',
+              { style: { fontSize: 12.5, fontWeight: 700, color: 'var(--rdw-tan-ink)', letterSpacing: '.2px' } },
+              '确认已过期，需重新审阅',
+            ),
+          ),
+          ...options.staleApprovals.slice(0, 3).map((item, index) => {
+            const target = item && item.target ? item.target : {}
+            const reasons = item && item.evaluation && Array.isArray(item.evaluation.reasons) ? item.evaluation.reasons : []
+            return h(
+              'div',
+              {
+                key: `stale-ap-${index}`,
+                title: reasons.join('；'),
+                style: { display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 11.5, lineHeight: 1.5 },
+              },
+              h(
+                'span',
+                { style: { flex: '0 0 auto', fontWeight: 600, color: 'var(--rdw-organic-ink-2)' } },
+                String(target.id || '').split('/').pop() || '确认',
+              ),
+              h(
+                'span',
+                { style: { flex: 1, minWidth: 0, color: 'var(--rdw-organic-ink-3)', overflowWrap: 'anywhere' } },
+                reasons.length > 0 ? reasons[0] : '上游已变化',
+              ),
+            )
+          }),
+        )
+      : null,
     // 主动提示（只读）：如「上游成果已更新，本节点递归上下文过期」。
     // 只做展示与跳转，不改任何项目数据。
     Array.isArray(options.notices) && options.notices.length > 0

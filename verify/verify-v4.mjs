@@ -231,6 +231,24 @@ check(resubmit.ok && resubmit.handoff.version === 2, '驳回后重新提交得�
 
 const confirmed = await engine.acceptAndGraft({ root: projectA, handoff: resubmit.handoff.path, reason: '数字与主分析一致' })
 check(confirmed.ok && confirmed.status === 'ACCEPTED', 'acceptAndGraft 回到 ACCEPTED', `acceptAndGraft 失败：${JSON.stringify(confirmed).slice(0, 200)}`)
+
+// 确认必须绑定版本：记录交接内容哈希，供上游变化时判定过期
+check(
+  confirmed.approval && confirmed.approval.valid === true,
+  '回连时自动记录绑定版本的确认',
+  `确认记录失败：${confirmed.approvalNote || '无 approval'}`,
+)
+check(
+  /^[a-f0-9]{64}$/.test(confirmed.approval.target.hash),
+  '确认必须绑定交接内容哈希（旧批准不能被套用到新结果）',
+  `哈希异常：${confirmed.approval.target.hash}`,
+)
+const approvalsAfter = engine.listApprovals({ root: projectA })
+check(
+  approvalsAfter.approvals.length >= 1 && typeof approvalsAfter.staleCount === 'number',
+  '确认记录可回读并带过期计数',
+  `确认回读失败：${JSON.stringify(approvalsAfter).slice(0, 120)}`,
+)
 check(typeof confirmed.projected === 'string' && confirmed.projected.startsWith('accepted/'), 'graft 生成 accepted 投影', `graft 投影异常：${confirmed.projected}`)
 
 const confirmAgain = await engine.acceptAndGraft({ root: projectA, handoff: resubmit.handoff.path }).catch((error) => error)

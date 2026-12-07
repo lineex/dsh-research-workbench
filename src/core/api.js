@@ -182,6 +182,16 @@ export async function postAutoflowTick(project) {
   })
 }
 
+/**
+ * GET /approvals?project=...
+ *
+ * 确认记录及其有效性：上游变化过的确认会带 evaluation.stale=true。
+ */
+export async function fetchApprovals(project) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  return requestJson(withQuery(`${ROUTE}/approvals`, target))
+}
+
 /** POST /branch-directive —— 向分支智能体下达指令或追问。 */
 export async function postBranchDirective(project, moduleId, branchId, text, by) {
   return requestJson(`${ROUTE}/branch-directive`, {
