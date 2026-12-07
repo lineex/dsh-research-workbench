@@ -208,6 +208,68 @@ try {
 
   /* ------------------- 自动编排（/v4/autoflow） ------------------- */
 
+  /* ------------------ 科研证据链：run / result / gates ------------------ */
+
+  const runRecord = await postJson('/v4/run-record', {
+    project: ROOT,
+    kind: 'analysis',
+    module: 'M40',
+    branch: 'B40-01',
+    command: 'Rscript analysis.R',
+    inputs: [],
+    code: [],
+    outputs: [],
+    env: { R: '4.4.1' },
+  })
+  check(runRecord.status === 200 && runRecord.json.ok === true, 'POST /v4/run-record 记录运行')
+  const runId = runRecord.json.run && runRecord.json.run.id
+  check(typeof runId === 'string' && /^RUN-/.test(runId), `run id 合规（${runId}）`)
+
+  const runsList = await getJson(`/v4/runs?project=${encodeURIComponent(ROOT)}`)
+  check(runsList.json.ok === true && runsList.json.runs.length >= 1, 'GET /v4/runs 可列出运行')
+
+  const runDetail = await getJson(`/v4/run-detail?project=${encodeURIComponent(ROOT)}&id=${encodeURIComponent(runId)}`)
+  check(runDetail.json.ok === true && runDetail.json.run.id === runId, 'GET /v4/run-detail 可回放运行')
+
+  const registered = await postJson('/v4/result-register', {
+    project: ROOT,
+    module: 'M40',
+    branch: 'B40-01',
+    stream: 'e2e',
+    label: '加权 HR',
+    value: '0.82',
+    runId,
+    evidenceLevel: 'computed',
+    cohortVersion: 'v1',
+  })
+  check(registered.json.ok === true, 'POST /v4/result-register 登记结果')
+  check(registered.json.result.evidenceLevel === 'computed', '有 run 时允许 computed')
+
+  const regNoRun = await postJson('/v4/result-register', {
+    project: ROOT,
+    module: 'M40',
+    branch: 'B40-01',
+    stream: 'e2e-doc',
+    label: '文档值',
+    value: '1',
+    evidenceLevel: 'computed',
+  })
+  check(
+    regNoRun.json.result.evidenceLevel === 'documented' && regNoRun.json.levelCapped === true,
+    '没有 run 时申请 computed 必须被降级为 documented',
+  )
+
+  const resultsList = await getJson(`/v4/results?project=${encodeURIComponent(ROOT)}`)
+  check(resultsList.json.ok === true && Array.isArray(resultsList.json.results), 'GET /v4/results 返回当前有效结果')
+
+  const gates = await getJson(`/v4/gates?project=${encodeURIComponent(ROOT)}`)
+  check(gates.status === 200 && gates.json.ok === true, 'GET /v4/gates 200')
+  check(
+    ['ready', 'attention', 'blocked'].includes(gates.json.summary?.level),
+    `门禁汇总给出明确等级（${gates.json.summary?.level}）`,
+  )
+  check(Array.isArray(gates.json.items) && gates.json.items.length >= 1, '门禁逐条给出结果级检查')
+
   const autoPlan = await getJson(`/v4/autoflow?project=${encodeURIComponent(ROOT)}`)
   check(autoPlan.status === 200 && autoPlan.json.ok === true, 'GET /v4/autoflow 200')
   check(autoPlan.json.mode === 'observe', '观察模式下只给计划')

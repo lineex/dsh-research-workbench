@@ -163,3 +163,28 @@ npm run verify
 - 失败如实记入 `failed`，不冒充成功。
 
 HTTP：`GET /v4/autoflow` 只算计划；`POST /v4/autoflow` 在 auto 下执行确定性步骤。
+
+## 11. 科研证据链（第一阶段最小切片）
+
+实现 `lib/v4/evidence.mjs`（纯函数）+ engine/HTTP 接入。回答方案 §14 前两问：
+**数字来自哪个 run**、**是否已被取代**。
+
+存储（`control/` 下，JSONL 追加为唯一源）：
+- `runs/RUN-*.json` 单次运行 manifest；`runs/index.jsonl` 索引
+- `results/result-registry.jsonl` 结果登记与取代事件
+- `contracts/data-contract.json` 里 `cohortVersion` 作为队列版本
+
+三条硬边界：
+- **证据等级只能由证据或人提升**：没有关联 run 时申请 `computed` / `independently_checked`
+  会被降级为 `documented`（返回 `levelCapped: true`），模型措辞不具备升级权限；
+- **未检查就写 `not_checked`**，绝不写成通过；门禁汇总里 `not_checked` 计入 `attention`；
+- **取代不删除**：新结果追加 `superseded` 事件，旧记录保留，当前有效结果由读取时派生。
+
+两个确定性门禁：
+- `analysis-reproducibility`：命令 / 输入 / 代码 / 产物 / 环境是否齐全且有 SHA-256；
+- `cohort-closure`：结果引用的队列版本是否等于当前版本。
+
+HTTP：`GET /v4/runs`、`GET /v4/run-detail?id=`、`POST /v4/run-record`、
+`GET /v4/results`、`POST /v4/result-register`、`GET /v4/gates`。
+
+未纳入第一阶段：claims / reviews / releases / learning（依赖稿件结构，需真实项目先跑通）。
