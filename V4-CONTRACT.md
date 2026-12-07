@@ -235,3 +235,21 @@ HTTP：`GET /v4/runs`、`GET /v4/run-detail?id=`、`POST /v4/run-record`、
 `GET /v4/approvals`（含每条的有效性判定与 `staleCount`）、`POST /v4/approval-record`（信息不完整返回 `E_PARAM` + `problems`）。
 
 存储：`control/approvals.jsonl`（追加，不修改历史）。
+
+## 13. 门禁例外（`lib/v4/exceptions.mjs`）
+
+没有例外通道时，门禁一旦挡路，人就会改数据或忽略报告，门禁形同虚设；
+但例外也不能变成「一键通过」。
+
+**三条硬规则：**
+1. **例外永远不能把 `fail` 改成 `pass`**：只降级为「带例外的 `warn`」，并带 `exceptionId` 与 `exceptionNote`。
+2. **必填** `gate / reason / impact / mitigation / deadline / approver`，缺一项即 `E_PARAM`——没有截止条件的例外就是永久豁免。
+3. **过期例外自动失效**：`deadline` 为 ISO 日期时到期即不生效；纯文本截止条件按有效处理但标注「需人工确认」。
+
+`applyExceptions` 只处理 `status === 'fail'` 的门禁，已 `pass` 的不受影响；`id` 不匹配不误伤。
+`runEvidenceGates` 的汇总新增 `exceptionCount`，并在文案里注明「其中 N 项依赖已批准例外」——**带例外不等于 ready**。
+
+接口：`GET /v4/exceptions`、`POST /v4/exception-record`；
+工具：`rdw_gate` 的 `action=exceptions` / `action=record-exception`。
+
+存储：`control/qa/exceptions.jsonl`（追加）。

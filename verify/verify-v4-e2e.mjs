@@ -307,6 +307,47 @@ try {
     '每条确认都必须带「是否已过期」判定',
   )
 
+  /* ------------------ 门禁例外（/v4/exceptions） ------------------ */
+
+  const exceptionsEmpty = await getJson(`/v4/exceptions?project=${encodeURIComponent(ROOT)}`)
+  check(exceptionsEmpty.status === 200 && exceptionsEmpty.json.ok === true, 'GET /v4/exceptions 200')
+  check(Array.isArray(exceptionsEmpty.json.exceptions), '例外列表必须是数组')
+
+  const exceptionBad = await postJson('/v4/exception-record', {
+    project: ROOT,
+    gate: 'analysis-reproducibility',
+    reason: '暂缺 run',
+  })
+  check(
+    exceptionBad.json.ok === false && exceptionBad.json.code === 'E_PARAM',
+    '缺截止条件/批准人的例外必须被拒绝（不允许永久豁免）',
+  )
+
+  const exceptionGood = await postJson('/v4/exception-record', {
+    project: ROOT,
+    gate: 'analysis-reproducibility',
+    scope: 'M40/B40-01/e2e',
+    reason: '历史结果先登记后补 run',
+    impact: '暂时无法回放',
+    mitigation: '两周内补 manifest',
+    deadline: '2027-01-01',
+    approver: '研究者',
+  })
+  check(exceptionGood.json.ok === true, '信息齐全的例外可登记')
+
+  const exceptionsAfter = await getJson(`/v4/exceptions?project=${encodeURIComponent(ROOT)}`)
+  check(exceptionsAfter.json.exceptions.length >= 1, '例外记录可回读')
+  check(
+    exceptionsAfter.json.exceptions.every((item) => item.evaluation && typeof item.evaluation.active === 'boolean'),
+    '每条例外都必须带「是否生效」判定',
+  )
+
+  const gatesWithException = await getJson(`/v4/gates?project=${encodeURIComponent(ROOT)}`)
+  check(
+    typeof gatesWithException.json.summary.exceptionCount === 'number',
+    '门禁汇总必须报告例外数量（不能悄悄放行）',
+  )
+
   const autoPlan = await getJson(`/v4/autoflow?project=${encodeURIComponent(ROOT)}`)
   check(autoPlan.status === 200 && autoPlan.json.ok === true, 'GET /v4/autoflow 200')
   check(autoPlan.json.mode === 'observe', '观察模式下只给计划')
