@@ -3176,6 +3176,75 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
     ),
     // v3.8 · 本分支的文献（Zotero 接入：搜索挂载 + 合集导入）
     zoteroPane,    // 整合：需要你拍板或处理
+    // 主动提示（只读）：如「上游成果已更新，本节点递归上下文过期」。
+    // 只做展示与跳转，不改任何项目数据。
+    Array.isArray(options.notices) && options.notices.length > 0
+      ? h(
+          'div',
+          {
+            className: 'rdw-notices',
+            style: {
+              padding: '7px 10px',
+              borderRadius: 'var(--rdw-r-pebble-sm)',
+              background: 'color-mix(in srgb,var(--rdw-sage, #4f7a63) 8%,var(--rdw-organic-surface))',
+              border: '1px solid color-mix(in srgb,var(--rdw-sage, #4f7a63) 26%,transparent)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            },
+          },
+          h(
+            'div',
+            { style: { ...row, gap: 5 } },
+            h('span', { style: { fontSize: 12.5 } }, '🔄'),
+            h(
+              'strong',
+              { style: { fontSize: 12.5, fontWeight: 700, color: 'var(--rdw-sage, #4f7a63)', letterSpacing: '.2px' } },
+              '上下文已过期',
+            ),
+            options.noticesObserveOnly
+              ? h(
+                  'span',
+                  { style: { fontSize: 10.5, color: 'var(--rdw-organic-ink-3)' } },
+                  '观察模式：仅记录，未执行任何操作',
+                )
+              : null,
+          ),
+          ...options.notices.slice(0, 4).map((notice, index) => {
+            const label = `${notice.module || ''}/${notice.branch || ''}`.replace(/^\/|\/$/g, '')
+            return h(
+              'div',
+              {
+                key: `notice-${notice.key || index}`,
+                role: 'button',
+                tabIndex: 0,
+                title: notice.reason || '',
+                style: {
+                  display: 'flex',
+                  gap: 6,
+                  alignItems: 'flex-start',
+                  cursor: typeof options.onOpenNotice === 'function' ? 'pointer' : 'default',
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                },
+                onClick: () => call(options.onOpenNotice, notice),
+                onKeyDown: (event) => {
+                  if (event && (event.key === 'Enter' || event.key === ' ')) {
+                    event.preventDefault()
+                    call(options.onOpenNotice, notice)
+                  }
+                },
+              },
+              h('span', { style: { flex: '0 0 auto', fontWeight: 600, color: 'var(--rdw-organic-ink-2)' } }, label),
+              h(
+                'span',
+                { style: { flex: 1, minWidth: 0, color: 'var(--rdw-organic-ink-3)', overflowWrap: 'anywhere' } },
+                '上游有新成果，点开该节点可重新注入上下文',
+              ),
+            )
+          }),
+        )
+      : null,
     attention.length > 0
       ? h(
           'div',

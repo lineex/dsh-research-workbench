@@ -45,6 +45,7 @@ import {
   fetchHealth,
   fetchLeaderLog,
   fetchNodeLineage,
+  fetchNotices,
   fetchResults,
   fetchRuns,
   fetchState,
@@ -286,6 +287,13 @@ export function createWorkbenchPanel(React) {
     const [fishboneLoading, setFishboneLoading] = React.useState(false)
     const [fishboneError, setFishboneError] = React.useState('')
     const [leaderLog, setLeaderLog] = React.useState(null)
+    /**
+     * 主动提示（只读）：当前策略下「本可提示」的节点，如递归上下文过期。
+     * 只是展示与跳转，不写项目、不调模型。
+     */
+    const [notices, setNotices] = React.useState([])
+    const [noticesObserveOnly, setNoticesObserveOnly] = React.useState(true)
+    const noticesRequestGate = React.useRef(createRequestGeneration())
     const [leaderLogLoading, setLeaderLogLoading] = React.useState(false)
     const [leaderLogError, setLeaderLogError] = React.useState('')
     const [leaderFilter, setLeaderFilter] = React.useState('all')
@@ -830,6 +838,36 @@ export function createWorkbenchPanel(React) {
       }
     }, [])
 
+    /**
+     * 读主动提示（只读）。失败时清空并保持安静——提示是辅助，
+     * 不能因为读不到就扰乱主流程。
+     */
+    const loadNotices = React.useCallback(async (target) => {
+      const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      const contextVersion = projectContextVersion.current
+      const requestId = noticesRequestGate.current.begin()
+      const isCurrent = () =>
+        alive.current &&
+        noticesRequestGate.current.isCurrent(requestId) &&
+        projectContextVersion.current === contextVersion &&
+        sameProjectRoot(currentRootRef.current, requested)
+      try {
+        const payload = await fetchNotices(requested)
+        if (!isCurrent()) return payload
+        if (payload && payload.ok !== false) {
+          setNotices(Array.isArray(payload.notices) ? payload.notices : [])
+          setNoticesObserveOnly(payload.observeOnly !== false)
+        } else {
+          setNotices([])
+        }
+        return payload
+      } catch {
+        if (isCurrent()) setNotices([])
+        return null
+      }
+    }, [])
+
     /** 刷新 /state，并按宿主能力顺带刷新 /results、/content、/fishbone、/leader-log。 */
     const refreshStateAndData = async (target) => {
       const requested = typeof target === 'string' ? target.trim() : rootPath
@@ -850,6 +888,8 @@ export function createWorkbenchPanel(React) {
         if (!isCurrent()) return payload
       }
       await loadFishbone(root)
+      if (!isCurrent()) return payload
+      await loadNotices(root)
       if (!isCurrent()) return payload
       await loadLeaderLog(root)
       return payload
@@ -3280,7 +3320,33 @@ export function createWorkbenchPanel(React) {
       const rib = (Array.isArray(fishbone && fishbone.ribs) ? fishbone.ribs : []).find((item) => item && item.id === ribId)
       if (!rib) return
       // chain=true 表示「逐级回连到主支」：本分支 → 父分支 → … → 主支成稿，每级先备份
-      setGraftDialog({ rib, reason: '', error: '', chain: Boolean(options.chain) })
+      setGraftDialog({ rib, reason: '', error: '', chain: Boolean(options.chain), quality: null, qualityLoading: true })
+      /**
+       * 确认前先取该交接的质量卡（六维确定性检查）。
+       * 取不到不影响回连——质量卡只是参考，不是门禁。
+       */
+      const targetRoot = rootPath
+      const handoffPath = rib.dir ? `${rib.dir}/handoffs/HANDOFF-${rib.id}-v${rib.version || 1}.md` : ''
+      if (!targetRoot || !handoffPath) {
+        setGraftDialog((current) => (current ? { ...current, qualityLoading: false } : current))
+        return
+      }
+      fetchHandoff(targetRoot, handoffPath)
+        .then((payload) => {
+          if (!alive.current) return
+          setGraftDialog((current) => {
+            if (!current || current.rib !== rib) return current
+            return {
+              ...current,
+              qualityLoading: false,
+              quality: payload && payload.ok && payload.quality ? payload.quality : null,
+            }
+          })
+        })
+        .catch(() => {
+          if (!alive.current) return
+          setGraftDialog((current) => (current && current.rib === rib ? { ...current, qualityLoading: false } : current))
+        })
     }
 
     const submitGraft = async () => {
@@ -5263,6 +5329,35 @@ export function createWorkbenchPanel(React) {
       onGraft: openGraftDialog,
       busy,
       conversationNode,
+      // 主动提示（只读）：点一条 → 选中对应节点并打开它的会话，触发上下文重新注入。
+      notices,
+      noticesObserveOnly,
+      onOpenNotice: (notice) => {
+        if (!notice || typeof notice !== 'object') return
+        const moduleId = String(notice.module || '')
+        const branchId = String(notice.branch || '')
+        if (!moduleId) return
+        setSelectedModule(moduleId)
+        if (branchId) {
+          setSelectedRib(branchId)
+          if (rootPath) {
+            const key = `branch:${moduleId}/${branchId}`
+            fetchNodeLineage(rootPath, key)
+              .then((payload) => {
+                const lineageText = payload && payload.ok && payload.prompt ? payload.prompt : ''
+                const fingerprint = payload && typeof payload.fingerprint === 'string' ? payload.fingerprint : ''
+                return openSessionForNode(key, {
+                  label: `分支 ${branchId}`,
+                  contextText: buildBranchContextText(moduleId, branchId, branchId, lineageText),
+                  lineageFingerprint: fingerprint,
+                })
+              })
+              .catch(() => {})
+          }
+        } else {
+          setSelectedRib(null)
+        }
+      },
       onOpenFile: openFileModal,
       onOpenSidebar: openSidebar,
       chatOpen: false,

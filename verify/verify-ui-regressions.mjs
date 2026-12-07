@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { renderFishboneView } from '../src/views/FishboneView.js'
+import { renderGraftDialog } from '../src/components/FishboneDialogs.js'
 import { renderResultsView } from '../src/views/ResultsView.js'
 import {
   clearSavedGoalDraft,
@@ -181,4 +182,79 @@ assert.ok(acceptButton && typeof acceptButton.props.onClick === 'function', 'loa
 acceptButton.props.onClick()
 assert.deepEqual(actionPayload, { action: 'accept', handoff: handoffPath }, 'detail action should reach the caller for explicit handling')
 
-console.log('UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding.')
+/* ------------------ 主动提示（右栏）与质量卡（回连确认前） ------------------ */
+
+let openedNotice = null
+const noticeStage = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: {
+    head: { title: 'Example', goal: 'Goal' },
+    spine: [{ id: 'M20', name: '检索' }],
+    ribs: [{ id: 'B20-01', module: 'M20', name: '检索式', status: 'PROVISIONAL' }],
+    totals: {},
+  },
+  selectedModule: 'M20',
+  selectedRib: 'B20-01',
+  notices: [
+    {
+      key: 'M20/B20-01',
+      module: 'M20',
+      branch: 'B20-01',
+      reason: '上游成果 M10/A v1 于 ... 被验收，晚于本节点上下文',
+    },
+  ],
+  noticesObserveOnly: true,
+  onOpenNotice: (notice) => {
+    openedNotice = notice
+  },
+})
+const noticesBlock = findNode(noticeStage, (node) => node.props && node.props.className === 'rdw-notices')
+assert.ok(noticesBlock, '右栏应渲染「上下文已过期」提示块')
+const noticeRow = findNode(noticesBlock, (node) => node.props && node.props.role === 'button')
+assert.ok(noticeRow && typeof noticeRow.props.onClick === 'function', '每条提示都必须可点击跳转到节点')
+noticeRow.props.onClick()
+assert.equal(openedNotice && openedNotice.key, 'M20/B20-01', '点击提示必须把该节点交给上层处理')
+
+// 没有提示时不渲染空块
+const noNoticeStage = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M10' }], ribs: [], totals: {} },
+  selectedModule: 'M10',
+  notices: [],
+})
+assert.equal(findNode(noNoticeStage, (node) => node.props && node.props.className === 'rdw-notices'), null, '没有提示时不占空间')
+
+// 质量卡：确认回连前必须展示六维结论
+const quality = {
+  level: 'attention',
+  summary: '1 项需要留意，请结合正文判断',
+  dimensions: [
+    { id: 'evidence', label: '证据可核验', status: 'pass', reason: '2 个文件均带 SHA-256' },
+    { id: 'risk', label: '风险披露', status: 'fail', reason: '没有写限制，等于宣称结果无条件成立' },
+  ],
+}
+const graftTree = renderGraftDialog(h, {
+  dialog: { rib: { id: 'B20-01', module: 'M20', name: '检索式', status: 'PROVISIONAL', stream: 's1', version: 1 }, reason: '', quality },
+  busy: false,
+  onField: () => {},
+  onCancel: () => {},
+  onConfirm: () => {},
+})
+const graftText = JSON.stringify(graftTree)
+assert.match(graftText, /质量卡/, '回连确认弹窗必须展示质量卡')
+assert.match(graftText, /风险披露/, '质量卡必须列出各维度')
+assert.match(graftText, /没有写限制/, '质量卡必须给理由（不能只给红绿灯）')
+assert.match(graftText, /确认回连主支/, '质量卡不得替代确认按钮（仍由研究者决定）')
+
+const graftNoQuality = renderGraftDialog(h, {
+  dialog: { rib: { id: 'B2', module: 'M20', name: 'x', status: 'PROVISIONAL', stream: 's', version: 1 }, reason: '' },
+  busy: false,
+  onField: () => {},
+  onCancel: () => {},
+  onConfirm: () => {},
+})
+assert.doesNotMatch(JSON.stringify(graftNoQuality), /质量卡/, '没有质量卡时不应渲染空卡')
+
+console.log(
+  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card.',
+)

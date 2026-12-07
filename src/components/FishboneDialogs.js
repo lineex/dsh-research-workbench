@@ -347,6 +347,71 @@ export function renderGraftDialog(h, props) {
           : '这根分支还没有交接文件，无法回连。先让智能体产出成果并提交，再来验收。',
       ),
       dialogState.error ? h('div', { style: { ...errorBanner, marginBottom: 8 } }, dialogState.error) : null,
+      /**
+       * 质量卡：确认前给出可核验依据（证据 / 文档 / 可复现 / 风险 / 决策 / 可追溯）。
+       * 只是参考，不阻断回连——是否确认仍由研究者决定。
+       */
+      dialogState.quality
+        ? (() => {
+            const quality = dialogState.quality
+            const tone =
+              quality.level === 'ready'
+                ? { color: 'var(--rdw-sage, #4f7a63)', border: 'color-mix(in srgb,var(--rdw-sage, #4f7a63) 34%,transparent)' }
+                : quality.level === 'attention'
+                  ? { color: 'var(--rdw-tan-ink, #8a6a3a)', border: 'color-mix(in srgb,var(--rdw-tan, #c8a45c) 40%,transparent)' }
+                  : { color: 'var(--rdw-st-rejected, #a4432f)', border: 'color-mix(in srgb,var(--rdw-st-rejected, #a4432f) 34%,transparent)' }
+            return h(
+              'div',
+              {
+                style: {
+                  marginBottom: 10,
+                  padding: '8px 10px',
+                  borderRadius: 'var(--rdw-r-pebble-sm)',
+                  border: `1px solid ${tone.border}`,
+                  background: 'var(--rdw-organic-input, transparent)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  fontSize: 11.5,
+                  lineHeight: 1.55,
+                },
+              },
+              h(
+                'div',
+                { style: { ...row, gap: 6 } },
+                h('strong', { style: { fontSize: 12, color: tone.color } }, '质量卡'),
+                h('span', { style: { color: tone.color, fontWeight: 600 } }, quality.summary || ''),
+              ),
+              ...(Array.isArray(quality.dimensions) ? quality.dimensions : []).map((dim) =>
+                h(
+                  'div',
+                  { key: `qd-${dim.id}`, style: { ...row, gap: 6, alignItems: 'flex-start' } },
+                  h(
+                    'span',
+                    {
+                      style: {
+                        flex: '0 0 auto',
+                        fontWeight: 700,
+                        color:
+                          dim.status === 'pass'
+                            ? 'var(--rdw-sage, #4f7a63)'
+                            : dim.status === 'warn'
+                              ? 'var(--rdw-tan-ink, #8a6a3a)'
+                              : 'var(--rdw-st-rejected, #a4432f)',
+                      },
+                    },
+                    dim.status === 'pass' ? '✓' : dim.status === 'warn' ? '!' : '✕',
+                  ),
+                  h('span', { style: { flex: '0 0 auto', fontWeight: 600 } }, dim.label),
+                  h('span', { style: { ...muted, fontSize: 11 } }, dim.reason || ''),
+                ),
+              ),
+            )
+          })()
+        : null,
+      dialogState.qualityLoading
+        ? h('div', { style: { ...muted, marginBottom: 8 } }, '正在核验交接质量…')
+        : null,
       hasStream
         ? h(
             'div',

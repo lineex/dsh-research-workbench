@@ -157,6 +157,17 @@ export async function fetchNodeLineage(project, key) {
   return requestJson(`${ROUTE}/node-lineage${query}`)
 }
 
+/**
+ * GET /notices?project=...
+ *
+ * 主动提示（只读）：当前策略下「本可提示」的节点，如上下文过期。
+ * 返回 { mode, rules, notices, observeOnly }。
+ */
+export async function fetchNotices(project) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  return requestJson(withQuery(`${ROUTE}/notices`, target))
+}
+
 /** POST /branch-directive —— 向分支智能体下达指令或追问。 */
 export async function postBranchDirective(project, moduleId, branchId, text, by) {
   return requestJson(`${ROUTE}/branch-directive`, {
