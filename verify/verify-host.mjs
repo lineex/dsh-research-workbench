@@ -1284,7 +1284,7 @@ function verifyV4OptionalServices(mod) {
   check(seen.inject.includes('tools'), '为工具声明 inject=tools', '工具 inject 缺失')
   check(seen.inject.includes('systemPrompt'), '为提示段声明 inject=systemPrompt', '提示段 inject 缺失')
   check(seen.inject.includes('sessionController'), '为分支会话声明 inject=sessionController', '会话服务 inject 缺失')
-  check(seen.tools.length === 6, `inject 就绪后注册 6 个工具（${seen.tools.length}）`, `工具注册数异常：${seen.tools.length}`)
+  check(seen.tools.length === 9, `inject 就绪后注册 9 个工具（${seen.tools.length}）`, `工具注册数异常：${seen.tools.length}`)
   check(
     ['rdw_project', 'rdw_task', 'rdw_result', 'rdw_idea', 'rdw_goal', 'rdw_lit'].every((toolName) => seen.tools.includes(toolName)),
     '6 个 rdw_* 工具名齐全（含目标卡与 Zotero）',
@@ -1314,7 +1314,7 @@ function verifyV4OptionalServices(mod) {
     threw = true
   }
   check(!threw, '无 ctx.inject 的旧宿主不崩溃', '旧宿主 apply 抛异常')
-  check(seenLegacy.tools.length === 6, `旧宿主直接注册 6 个工具（${seenLegacy.tools.length}）`, `旧宿主工具数异常：${seenLegacy.tools.length}`)
+  check(seenLegacy.tools.length === 9, `旧宿主直接注册 9 个工具（${seenLegacy.tools.length}）`, `旧宿主工具数异常：${seenLegacy.tools.length}`)
 
   // 连 tools 服务都没有：必须静默降级，插件仍加载（webServer 路由可用）
   const ctxNoTools = {

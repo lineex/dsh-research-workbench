@@ -295,7 +295,7 @@ const mockCtx = {
   },
 }
 const count = registerTools(mockCtx)
-check(count === 6, `注册 6 个工具（实际 ${count}）`, `工具数错误：${count}`)
+check(count === 9, `注册 9 个工具（实际 ${count}）`, `工具数错误：${count}`)
 check(
   TOOL_NAMES.every((name) => registered.some((tool) => tool.name === name)),
   '6 个工具名齐全',
