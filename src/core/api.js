@@ -168,6 +168,20 @@ export async function fetchNotices(project) {
   return requestJson(withQuery(`${ROUTE}/notices`, target))
 }
 
+/**
+ * POST /autoflow/tick —— 打开工作台时补跑一轮。
+ *
+ * 是否真的执行由服务端决定（模式 / 冷却 / 每日派发上限 / 是否有确认项在等），
+ * 前端只负责「到点敲一下」，不做判断。
+ */
+export async function postAutoflowTick(project) {
+  return requestJson(`${ROUTE}/autoflow/tick`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project }),
+  })
+}
+
 /** POST /branch-directive —— 向分支智能体下达指令或追问。 */
 export async function postBranchDirective(project, moduleId, branchId, text, by) {
   return requestJson(`${ROUTE}/branch-directive`, {

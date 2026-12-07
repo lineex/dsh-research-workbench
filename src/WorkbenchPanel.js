@@ -53,6 +53,7 @@ import {
   postAction,
   postBranchDirective,
   postBridge,
+  postAutoflowTick,
   postMountContext,
   postOpenExternal,
   postOpenSidebar,
@@ -294,6 +295,8 @@ export function createWorkbenchPanel(React) {
     const [notices, setNotices] = React.useState([])
     const [noticesObserveOnly, setNoticesObserveOnly] = React.useState(true)
     const noticesRequestGate = React.useRef(createRequestGeneration())
+    /** 已经补跑过的项目根：打开工作台时每个项目只敲一次自动推进。 */
+    const autoflowTickedRef = React.useRef(new Set())
     const [leaderLogLoading, setLeaderLogLoading] = React.useState(false)
     const [leaderLogError, setLeaderLogError] = React.useState('')
     const [leaderFilter, setLeaderFilter] = React.useState('all')
@@ -891,6 +894,25 @@ export function createWorkbenchPanel(React) {
       if (!isCurrent()) return payload
       await loadNotices(root)
       if (!isCurrent()) return payload
+      /**
+       * 打开工作台时补跑一轮自动推进。
+       *
+       * 只敲一次（每个项目每会话一次）；是否真的执行由服务端决定：
+       * 模式、冷却、每日派发上限、是否有确认项在等，前端不做判断。
+       */
+      if (root && !autoflowTickedRef.current.has(root)) {
+        autoflowTickedRef.current.add(root)
+        postAutoflowTick(root)
+          .then((tick) => {
+            if (!alive.current || !tick || tick.ok === false || tick.ran !== true) return
+            const executed = Array.isArray(tick.executed) ? tick.executed.length : 0
+            const dispatched = Array.isArray(tick.dispatched) ? tick.dispatched.length : 0
+            if (executed + dispatched > 0) {
+              setToast(`已自动推进：确定性 ${executed} 步，派发 ${dispatched} 个分支`)
+            }
+          })
+          .catch(() => {})
+      }
       await loadLeaderLog(root)
       return payload
     }

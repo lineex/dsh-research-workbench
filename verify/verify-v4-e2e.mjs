@@ -221,6 +221,14 @@ try {
     '下一步必须标注风险档位',
   )
 
+  const tickObserve = await postJson('/v4/autoflow/tick', { project: ROOT })
+  check(tickObserve.status === 200 && tickObserve.json.ok === true, 'POST /v4/autoflow/tick 200')
+  check(tickObserve.json.ran === false, '观察模式下补跑不得执行')
+  check(
+    typeof tickObserve.json.reason === 'string' && tickObserve.json.reason.length > 0,
+    '不执行时必须说明原因（可审计）',
+  )
+
   const autoRunObserve = await postJson('/v4/autoflow', { project: ROOT, execute: true })
   check(autoRunObserve.status === 200 && autoRunObserve.json.ok === true, 'POST /v4/autoflow 200')
   check(
