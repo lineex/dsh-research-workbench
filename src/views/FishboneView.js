@@ -3176,6 +3176,112 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
     ),
     // v3.8 · 本分支的文献（Zotero 接入：搜索挂载 + 合集导入）
     zoteroPane,    // 整合：需要你拍板或处理
+    // 科研门禁（只读）：分析可复现 / 队列闭合 / 确认有效性。
+    // 有 fail 时明确写「禁止发布」；有例外时写清「依赖已批准例外」，不伪装成全绿。
+    options.evidenceGates && options.evidenceGates.summary
+      ? (() => {
+          const gates = options.evidenceGates
+          const summary = gates.summary || {}
+          const rows = []
+          if (gates.cohortGate) rows.push(gates.cohortGate)
+          if (gates.approvalGate) rows.push(gates.approvalGate)
+          for (const item of Array.isArray(gates.items) ? gates.items : []) {
+            for (const gate of Array.isArray(item.gates) ? item.gates : []) rows.push(gate)
+          }
+          // 同一门禁可能对多条结果各有一份，按 id 取最差状态展示
+          const rank = { fail: 0, warn: 1, not_checked: 2, pass: 3 }
+          const byId = new Map()
+          for (const gate of rows) {
+            if (!gate || !gate.id) continue
+            const prev = byId.get(gate.id)
+            if (!prev || (rank[gate.status] ?? 9) < (rank[prev.status] ?? 9)) byId.set(gate.id, gate)
+          }
+          const shown = [...byId.values()]
+          const level = String(summary.level || '')
+          const tone =
+            level === 'ready'
+              ? 'var(--rdw-sage, #4f7a63)'
+              : level === 'blocked'
+                ? 'var(--rdw-st-rejected, #a4432f)'
+                : 'var(--rdw-tan-ink, #8a6a3a)'
+          const label = level === 'ready' ? '门禁通过' : level === 'blocked' ? '门禁未通过' : '门禁需留意'
+          const icon = (status) =>
+            status === 'pass' ? '✓' : status === 'fail' ? '✕' : status === 'warn' ? '!' : '?'
+          const color = (status) =>
+            status === 'pass'
+              ? 'var(--rdw-sage, #4f7a63)'
+              : status === 'fail'
+                ? 'var(--rdw-st-rejected, #a4432f)'
+                : 'var(--rdw-tan-ink, #8a6a3a)'
+          return h(
+            'div',
+            {
+              className: 'rdw-gates',
+              style: {
+                padding: '7px 10px',
+                borderRadius: 'var(--rdw-r-pebble-sm)',
+                background: 'var(--rdw-organic-surface)',
+                border: `1px solid color-mix(in srgb,${tone} 30%,transparent)`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              },
+            },
+            h(
+              'div',
+              { style: { ...row, gap: 5 } },
+              h('span', { style: { fontSize: 12.5 } }, '🧪'),
+              h(
+                'strong',
+                { style: { fontSize: 12.5, fontWeight: 700, color: tone, letterSpacing: '.2px' } },
+                label,
+              ),
+              summary.exceptionCount > 0
+                ? h(
+                    'span',
+                    { style: { fontSize: 10.5, color: 'var(--rdw-tan-ink)' } },
+                    `${summary.exceptionCount} 项依赖例外`,
+                  )
+                : null,
+            ),
+            ...shown.slice(0, 4).map((gate) =>
+              h(
+                'div',
+                {
+                  key: `gate-${gate.id}`,
+                  title: (gate.reasons || []).join('；'),
+                  style: { display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 11.5, lineHeight: 1.5 },
+                },
+                h(
+                  'span',
+                  { style: { flex: '0 0 auto', fontWeight: 700, color: color(gate.status) } },
+                  icon(gate.status),
+                ),
+                h('span', { style: { flex: '0 0 auto', fontWeight: 600 } }, gate.label || gate.id),
+                h(
+                  'span',
+                  {
+                    style: {
+                      flex: 1,
+                      minWidth: 0,
+                      color: 'var(--rdw-organic-ink-3)',
+                      overflowWrap: 'anywhere',
+                    },
+                  },
+                  (gate.reasons && gate.reasons[0]) || '',
+                ),
+              ),
+            ),
+            summary.summary
+              ? h(
+                  'div',
+                  { style: { fontSize: 10.5, color: 'var(--rdw-organic-ink-3)', lineHeight: 1.45 } },
+                  summary.summary,
+                )
+              : null,
+          )
+        })()
+      : null,
     // 已过期的确认：上游变化后旧批准失效，必须重新审阅（只提示，不自动撤销）
     Array.isArray(options.staleApprovals) && options.staleApprovals.length > 0
       ? h(

@@ -192,6 +192,16 @@ export async function fetchApprovals(project) {
   return requestJson(withQuery(`${ROUTE}/approvals`, target))
 }
 
+/**
+ * GET /gates?project=...
+ *
+ * 三道门禁（分析可复现 / 队列闭合 / 确认有效性）+ 汇总等级 + 例外数量。
+ */
+export async function fetchGates(project) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  return requestJson(withQuery(`${ROUTE}/gates`, target))
+}
+
 /** POST /branch-directive —— 向分支智能体下达指令或追问。 */
 export async function postBranchDirective(project, moduleId, branchId, text, by) {
   return requestJson(`${ROUTE}/branch-directive`, {

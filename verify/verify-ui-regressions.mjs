@@ -285,6 +285,68 @@ assert.equal(
   '没有过期确认时不占空间',
 )
 
+// 科研门禁：右栏必须显示三道门禁与汇总结论
+const gatesStage = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M40' }], ribs: [], totals: {} },
+  selectedModule: 'M40',
+  evidenceGates: {
+    cohortVersion: 'v2',
+    cohortGate: { id: 'cohort-closure', label: '队列闭合', status: 'pass', reasons: ['2 项结果均基于当前队列 v2'] },
+    approvalGate: { id: 'approval-freshness', label: '确认有效性', status: 'not_checked', reasons: ['还没有任何确认记录'] },
+    items: [
+      {
+        key: 'M40/B40-01/main',
+        gates: [
+          {
+            id: 'analysis-reproducibility',
+            label: '分析可复现',
+            status: 'fail',
+            reasons: ['没有记录代码/脚本'],
+          },
+        ],
+      },
+    ],
+    summary: { level: 'blocked', summary: '1 项门禁未通过，禁止发布', exceptionCount: 0 },
+  },
+})
+const gatesBlock = findNode(gatesStage, (node) => node.props && node.props.className === 'rdw-gates')
+assert.ok(gatesBlock, '右栏应渲染科研门禁区块')
+const gatesText = JSON.stringify(gatesBlock)
+assert.match(gatesText, /门禁未通过/, '有 fail 时必须明确写「门禁未通过」')
+assert.match(gatesText, /分析可复现/, '必须列出具体门禁名')
+assert.match(gatesText, /没有记录代码/, '必须给出失败理由')
+assert.match(gatesText, /禁止发布/, '必须说明后果')
+assert.match(gatesText, /队列闭合/, 'pass 的门禁也要列出')
+
+// 有例外时不能伪装成全绿
+const gatesWithException = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M40' }], ribs: [], totals: {} },
+  selectedModule: 'M40',
+  evidenceGates: {
+    cohortGate: { id: 'cohort-closure', label: '队列闭合', status: 'pass', reasons: [] },
+    approvalGate: { id: 'approval-freshness', label: '确认有效性', status: 'warn', reasons: ['1 条确认已过期'] },
+    items: [],
+    summary: { level: 'attention', summary: '1 项需留意', exceptionCount: 2 },
+  },
+})
+const exceptionText = JSON.stringify(findNode(gatesWithException, (node) => node.props && node.props.className === 'rdw-gates'))
+assert.match(exceptionText, /2 项依赖例外/, '必须显示例外数量（不能悄悄放行）')
+assert.match(exceptionText, /门禁需留意/, 'attention 级不能显示为通过')
+
+// 没有门禁数据时不占空间
+const noGatesStage = renderFishboneView(h, {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M10' }], ribs: [], totals: {} },
+  selectedModule: 'M10',
+})
+assert.equal(
+  findNode(noGatesStage, (node) => node.props && node.props.className === 'rdw-gates'),
+  null,
+  '没有门禁数据时不渲染空块',
+)
+
 console.log(
-  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card; stale approval banner with reasons.',
+  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card; stale approval banner with reasons; right-pane research gates with exception disclosure.',
 )

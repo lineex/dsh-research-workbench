@@ -47,6 +47,7 @@ import {
   fetchNodeLineage,
   fetchNotices,
   fetchApprovals,
+  fetchGates,
   fetchResults,
   fetchRuns,
   fetchState,
@@ -300,6 +301,8 @@ export function createWorkbenchPanel(React) {
      * 只做展示，不自动撤销、不自动重新确认。
      */
     const [staleApprovals, setStaleApprovals] = React.useState([])
+    /** 科研门禁汇总（只读）：分析可复现 / 队列闭合 / 确认有效性。 */
+    const [evidenceGates, setEvidenceGates] = React.useState(null)
     const noticesRequestGate = React.useRef(createRequestGeneration())
     /** 已经补跑过的项目根：打开工作台时每个项目只敲一次自动推进。 */
     const autoflowTickedRef = React.useRef(new Set())
@@ -900,6 +903,21 @@ export function createWorkbenchPanel(React) {
       }
     }, [])
 
+    /** 读科研门禁（只读）。失败时清空，不扰乱主流程。 */
+    const loadGates = React.useCallback(async (target) => {
+      const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      try {
+        const payload = await fetchGates(requested)
+        if (!alive.current) return payload
+        setEvidenceGates(payload && payload.ok !== false && payload.summary ? payload : null)
+        return payload
+      } catch {
+        if (alive.current) setEvidenceGates(null)
+        return null
+      }
+    }, [])
+
     /** 刷新 /state，并按宿主能力顺带刷新 /results、/content、/fishbone、/leader-log。 */
     const refreshStateAndData = async (target) => {
       const requested = typeof target === 'string' ? target.trim() : rootPath
@@ -924,6 +942,8 @@ export function createWorkbenchPanel(React) {
       await loadNotices(root)
       if (!isCurrent()) return payload
       await loadApprovals(root)
+      if (!isCurrent()) return payload
+      await loadGates(root)
       if (!isCurrent()) return payload
       /**
        * 打开工作台时补跑一轮自动推进。
@@ -5387,6 +5407,7 @@ export function createWorkbenchPanel(React) {
       noticesObserveOnly,
       // 已过期的确认（上游变化）：只展示，需研究者重新审阅。
       staleApprovals,
+      evidenceGates,
       onOpenNotice: (notice) => {
         if (!notice || typeof notice !== 'object') return
         const moduleId = String(notice.module || '')
