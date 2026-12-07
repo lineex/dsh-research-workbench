@@ -228,6 +228,10 @@ try {
     '观察模式下不得执行任何步骤（只返回 deferred）',
   )
   check(Array.isArray(autoRunObserve.json.deferred), '未执行的步骤必须列在 deferred')
+  check(
+    Array.isArray(autoRunObserve.json.dispatched) && autoRunObserve.json.dispatched.length === 0,
+    '观察模式下不得派发模型步骤（否则会偷偷开会话烧 token）',
+  )
 
   log(fails === 0 ? '\nE2E RESULT: ALL PASSED' : `\nE2E RESULT: ${fails} FAILED`)
 } finally {

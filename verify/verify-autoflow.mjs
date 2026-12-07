@@ -21,6 +21,7 @@ import {
   TIER_HUMAN,
   TIER_MODEL,
   executeAutoflow,
+  executeModelSteps,
   isAutoExecutable,
   planAutoflow,
   requiresHuman,
@@ -163,6 +164,59 @@ assert.equal(isAutoExecutable(idle.next), false, 'idle 不算可执行步骤')
   })
   assert.equal(result.failed.length, 1)
   assert.equal(result.executed.length, 1, '前一步失败不应阻断后续确定性步骤')
+}
+
+/* ------------------------- 6. 模型档派发执行器 ------------------------- */
+
+{
+  const ran = []
+  const result = await executeModelSteps({
+    steps: [...auto.steps, ...modelStep.steps, withPending.steps[0]],
+    runModel: async (step) => {
+      ran.push(step.kind)
+      return { id: 'br-1', status: 'running' }
+    },
+  })
+  assert.deepEqual(ran, [STEP_DISPATCH_BRANCH], '只派发模型档，确定性步骤与人档都不进模型执行器')
+  assert.equal(result.dispatched.length, 1)
+  assert.equal(result.dispatched[0].runId, 'br-1', '必须回传可跟踪的运行 id')
+  assert.equal(result.deferred.length, 3, '2 个确定性步骤 + 1 个人档步骤都应 deferred')
+  assert.equal(result.failed.length, 0)
+}
+
+{
+  // 派发即失败（例如无会话服务）：如实计入 failed，不冒充已派发
+  const result = await executeModelSteps({
+    steps: modelStep.steps,
+    runModel: async () => ({ id: 'br-x', status: 'failed', error: '宿主未提供会话控制服务' }),
+  })
+  assert.equal(result.dispatched.length, 0, '失败的运行不得算已派发')
+  assert.equal(result.failed.length, 1)
+  assert.match(result.failed[0].error, /会话控制服务/, '必须带回真实原因')
+}
+
+{
+  // 没有运行 id 也不许冒充成功
+  const result = await executeModelSteps({ steps: modelStep.steps, runModel: async () => null })
+  assert.equal(result.dispatched.length, 0)
+  assert.equal(result.failed.length, 1)
+}
+
+{
+  // 派发数量受 limit 限制
+  const many = planAutoflow({
+    pending: [],
+    staleContexts: [],
+    stages: [],
+    branches: Array.from({ length: 4 }, (_, i) => ({ id: `B${i}`, module: 'M40', status: 'EMPTY' })),
+  })
+  const result = await executeModelSteps({
+    steps: many.steps,
+    limit: 2,
+    runModel: async () => ({ id: 'br', status: 'running' }),
+  })
+  assert.equal(result.dispatched.length, 2, 'limit 必须生效，避免一次开太多会话')
+  assert.equal(result.deferred.length, 2)
 }
 
 console.log(
