@@ -184,7 +184,7 @@ assert.ok(/sessionIssue/.test(fishboneSource), '中间栏必须显示连接失�
 /* --- 会话绑定 effect 不能依赖整个 injected 对象（宿主每次渲染都给新 kit 对象） --- */
 assert.match(
   panelSource,
-  /\[activeSessionKey, sessionFocus, rootPath, sessionBridgeRef, sessionRetryNonce, resolveSessionWaiter\]/,
+  /\[activeSessionKey, sessionFocus, rootPath, sessionBridgeRef, sessionRetryNonce, resolveSessionWaiter, prefillComposerDraft\]/,
   '绑定 effect 必须依赖稳定的 sessionBridgeRef，而不是整个 injected：否则每次宿主重渲染都会取消/释放引用，中栏永远显示不出来',
 )
 assert.doesNotMatch(
@@ -197,6 +197,30 @@ assert.ok(/async hasSession\(/.test(bridgeSource), '桥必须提供 hasSession �
 assert.ok(
   /sessions\.retain\(id, \{ source: 'researchWorkbench' \}\)/.test(bridgeSource),
   '必须用官方 sessions.retain 获取 SessionReference',
+)
+
+/* --------- 9. 点击不自动开始：上下文只能预填草稿，不能自动发送 --------- */
+assert.ok(
+  /setSessionDraft\(sessionId, contextText\)/.test(panelSource),
+  '打开节点只能把上下文预填到输入框草稿（setSessionDraft），不能自动 prompt',
+)
+assert.doesNotMatch(
+  panelSource,
+  /promptSession\(sessionId, contextText\)/,
+  '绑定流程里不得把递归上下文直接发送给模型：每次点击都会烧一轮 token',
+)
+assert.doesNotMatch(
+  panelSource,
+  /promptSession\(result\.sessionId, options\.contextText\)/,
+  '复用会话/上级成果更新时也只能预填草稿，不得自动发送上下文',
+)
+assert.ok(
+  /sendContext: true[\s\S]{0,80}promptSession/.test(bridgeSource) || /opts\.sendContext === true/.test(bridgeSource),
+  '只有显式 sendContext 才允许 promptSession（用户按发送/指令）',
+)
+assert.ok(
+  /上下文已预填/.test(panelSource) && /未自动发送/.test(panelSource),
+  '提示文案必须告诉用户「已预填、未发送」，否则用户会以为 AI 已开始',
 )
 
 console.log(

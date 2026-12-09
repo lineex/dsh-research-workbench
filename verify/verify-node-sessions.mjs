@@ -229,18 +229,18 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
   assert.deepEqual(ctx.calls.opened, ['sess-bound'], 'switchView:true 时才切主面板')
 }
 
-/* --------------- 7. ensureNodeSession：新会话先注入后绑定 --------------- */
+/* --------------- 7. 新会话：默认只预填草稿，绝不自动发送 --------------- */
 
 {
+  // 宿主原生会话草稿存储（Web 是 localStorage）；Node 里给一个最小替身。
+  const storage = new Map()
+  globalThis.localStorage = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+  }
   const ctx = fakeSessions({ created: 'sess-fresh' })
   const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
   const order = []
-  ctx.calls.prompts.push = new Proxy(ctx.calls.prompts.push, {
-    apply(target, self, args) {
-      order.push('prompt')
-      return Reflect.apply(target, self, args)
-    },
-  })
   const result = await ensureNodeSession(b, {
     key: 'branch:M20/B20-03',
     cwd: '/project',
@@ -252,13 +252,32 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
   })
   assert.equal(result.sessionId, 'sess-fresh')
   assert.equal(result.created, true, '无绑定时必须新建会话')
-  assert.equal(result.injected, true, '新会话必须注入递归上下文')
+  assert.equal(result.injected, true, '新会话必须把递归上下文预填到草稿')
   assert.deepEqual(ctx.calls.created, [{ cwd: '/project' }], '新会话必须落在项目目录')
-  assert.deepEqual(order, ['prompt', 'save'], '注入必须先于落盘绑定（注入失败才不会留下空绑定）')
+  assert.deepEqual(ctx.calls.prompts, [], '打开会话绝不能自动发送 prompt（会直接烧 Token）')
+  const draft = storage.get('dsh.conversation.sess-fresh')
+  assert.ok(draft && JSON.parse(draft).draft === '递归上下文', '上下文必须写入该会话的输入框草稿')
+  assert.deepEqual(order, ['save'], '预填草稿后落盘绑定')
   assert.equal(result.saved, true, '绑定写入成功必须如实上报 saved=true')
+
+  // 只有显式 sendContext 才允许真的发送（例如用户按了「发送指令」）。
+  const ctx2 = fakeSessions({ created: 'sess-send' })
+  const b2 = createSessionBridge({ sessions: ctx2.sessions, uiWorkspace: ctx2.uiWorkspace })
+  const sent = await ensureNodeSession(b2, {
+    key: 'branch:M20/B20-04',
+    cwd: '/project',
+    lookupBinding: async () => null,
+    saveBinding: async () => {},
+    buildContext: async () => '要发送的上下文',
+    sendContext: true,
+  })
+  assert.equal(sent.injected, true)
+  assert.equal(ctx2.calls.prompts.length, 1, '显式 sendContext 才发送一条 prompt')
+  assert.equal(ctx2.calls.prompts[0].mode, 'queue')
+  delete globalThis.localStorage
 }
 
-/* --------------- 8. 注入失败：仍落盘绑定，避免会话泄漏 --------------- */
+/* --------------- 8. 显式发送失败：仍落盘绑定，避免会话泄漏 --------------- */
 
 {
   const ctx = fakeSessions({ created: 'sess-fresh-2', failPrompt: true })
@@ -272,14 +291,15 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
       saved = id
     },
     buildContext: async () => '递归上下文',
+    sendContext: true,
   })
-  assert.equal(result.injected, false, '注入失败必须如实报告')
+  assert.equal(result.injected, false, '显式发送失败必须如实报告')
   assert.equal(
     saved,
     'sess-fresh-2',
-    '注入失败也要落盘绑定：否则每次重试都会新建会话（会话泄漏）',
+    '发送失败也要落盘绑定：否则每次重试都会新建会话（会话泄漏）',
   )
-  assert.equal(result.sessionId, 'sess-fresh-2', '必须返回已建立的会话，供界面重试注入')
+  assert.equal(result.sessionId, 'sess-fresh-2', '必须返回已建立的会话，供界面重试')
 }
 
 /* --------------- 8b. 绑定写不进去：如实返回 saved=false（不能假装成功） --------------- */

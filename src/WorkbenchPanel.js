@@ -541,8 +541,46 @@ export function createWorkbenchPanel(React) {
           if (sessionWaitersRef.current.get(key)) sessionWaitersRef.current.delete(key)
           resolve(null)
         }, 30000)
-        sessionWaitersRef.current.set(key, { resolve, timer })
+        sessionWaitersRef.current.set(key, { timer, resolve })
       })
+    }, [])
+
+    /**
+     * DOM 兜底预填：把上下文塞进中栏原生会话的输入框（只写草稿，不按回车）。
+     *
+     * 原生会话的草稿 store 由宿主管理；不同版本恢复时机不同，所以 localStorage
+     * 写一份 + 这里再尝试直接写输入框。写不进去不影响会话打开，也绝不会发送。
+     */
+    const prefillComposerDraft = React.useCallback((text) => {
+      const body = typeof text === 'string' ? text.trim() : ''
+      if (!body || typeof document === 'undefined') return false
+      try {
+        const candidates = Array.from(
+          document.querySelectorAll('.rdw-native-slot [contenteditable="true"], .rdw-native-slot textarea'),
+        )
+        const target = candidates.find((el) => el && (el.offsetWidth > 0 || el.offsetHeight > 0)) || candidates[0]
+        if (!target) return false
+        target.focus()
+        if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
+          target.value = body
+          target.dispatchEvent(new Event('input', { bubbles: true }))
+          target.dispatchEvent(new Event('change', { bubbles: true }))
+          return true
+        }
+        const sel = window.getSelection()
+        const range = document.createRange()
+        range.selectNodeContents(target)
+        sel.removeAllRanges()
+        sel.addRange(range)
+        const ok = document.execCommand('insertText', false, body)
+        if (!ok) {
+          target.innerText = body
+          target.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        return true
+      } catch {
+        return false
+      }
     }, [])
 
     /**
@@ -616,6 +654,8 @@ export function createWorkbenchPanel(React) {
           let staleReplaced = ''
           let createdSaved = true
           let createdInjected = false
+          /** 本次预填进输入框的上下文（不发送；只用于界面提示/DOM 兜底预填）。 */
+          let draftText = ''
 
           /**
            * 先用官方 `sessions.retain` 直接绑定已有会话。
@@ -682,7 +722,13 @@ export function createWorkbenchPanel(React) {
                 return
               }
               if (contextText) {
-                createdInjected = await bridge.promptSession(sessionId, contextText).catch(() => false)
+                // 用户要求：点开节点/入口**不自动开始**（太费 token）。
+                // 只把递归上下文预填进输入框草稿，等研究者自己检查后按回车。
+                draftText = contextText
+                createdInjected =
+                  typeof bridge.setSessionDraft === 'function'
+                    ? bridge.setSessionDraft(sessionId, contextText)
+                    : false
                 if (cancelled) {
                   finish(null)
                   return
@@ -706,10 +752,10 @@ export function createWorkbenchPanel(React) {
                   createdSaved === false
                     ? `已为${name}新建独立会话，但绑定未能写入项目；重启后需重新点开（本次可正常使用）`
                     : staleReplaced
-                      ? `原绑定的会话已不存在，已为${name}新建独立原生会话并注入上下文`
+                      ? `原绑定的会话已不存在，已为${name}新建独立原生会话（上下文已预填，未自动发送）`
                       : createdInjected
-                        ? `已为${name}新建独立原生会话，并注入上下文`
-                        : `已为${name}新建独立原生会话；上下文注入未成功，可再点一次重试`,
+                        ? `已为${name}新建独立原生会话，上下文已预填进输入框（未自动发送，按回车才开始）`
+                        : `已为${name}新建独立原生会话；上下文预填未成功，可手动补充`,
                 )
               }
             } catch (problem) {
@@ -749,9 +795,12 @@ export function createWorkbenchPanel(React) {
               return
             }
           } else if (actionEntry && actionEntry.alwaysInject && actionEntry.contextText) {
-            // 已绑定：历史直接恢复。入口显式要求「每次点开都带脚手架」时才重新注入，
-            // 普通节点复用绝不重复注入，避免污染对话。
-            await bridge.promptSession(sessionId, actionEntry.contextText).catch(() => false)
+            // 已绑定：历史直接恢复。入口要求「每次点开都带脚手架」时只预填草稿，
+            // 绝不自动发送——自动 prompt 会直接烧掉一轮模型调用。
+            draftText = actionEntry.contextText
+            if (typeof bridge.setSessionDraft === 'function') {
+              bridge.setSessionDraft(sessionId, actionEntry.contextText)
+            }
             if (cancelled) {
               finish(null)
               return
@@ -762,10 +811,18 @@ export function createWorkbenchPanel(React) {
             finish(null)
             return
           }
-          reportSessionDiag({ stage: 'bound', sessionId })
+          reportSessionDiag({ stage: 'bound', sessionId, draftPrefilled: Boolean(draftText) })
           setActiveSessionReference(reference)
           setSessionIssue(null)
-          finish(sessionId)        } catch (problem) {
+          // 只预填草稿，不发送：原生输入框渲染出来后再写一次，确保用户能直接看到。
+          if (draftText) {
+            const textToPrefill = draftText
+            setTimeout(() => {
+              if (!cancelled) prefillComposerDraft(textToPrefill)
+            }, 400)
+          }
+          finish(sessionId)
+        } catch (problem) {
           /* 后端不可用等异常：如实报错，conversationNode 仍回退到「当前会话」兜底。 */
           if (!cancelled) {
             setSessionIssue({
@@ -787,7 +844,7 @@ export function createWorkbenchPanel(React) {
         // 切换/卸载时唤醒还在等这个会话的入口按钮，避免点击一直挂着。
         resolveSessionWaiter(nodeKey, null)
       }
-    }, [activeSessionKey, sessionFocus, rootPath, sessionBridgeRef, sessionRetryNonce, resolveSessionWaiter])
+    }, [activeSessionKey, sessionFocus, rootPath, sessionBridgeRef, sessionRetryNonce, resolveSessionWaiter, prefillComposerDraft])
 
     /**
      * 中栏原生会话节点。
@@ -2186,7 +2243,7 @@ export function createWorkbenchPanel(React) {
       })
       if (!isCurrentContext()) return
       if (goalSession) {
-        setToast('研究目标讨论：已打开该讨论入口自己的独立会话（历史会恢复），脚手架已作为首条消息下发')
+        setToast('研究目标讨论：已打开该入口自己的独立会话，脚手架已预填到输入框（未发送；按回车才开始，省 token）')
         return
       }
       // 目标会话创建、激活或注入失败时，只提供提示词供手动恢复。
@@ -2372,9 +2429,12 @@ export function createWorkbenchPanel(React) {
           setToast('该节点还没有自己的独立会话；先点开该节点（会自动建会话）再注入上下文')
           return false
         }
-        const ok = await bridge.promptSession(bound, fallbackPrompt)
-        if (ok) setToast(`已将 [${ribId} · ${ribName}] 上下文注入该节点自己的独立会话`)
-        else setToast('上下文注入失败；请在该节点会话里手动补上下文')
+        const ok =
+          typeof bridge.setSessionDraft === 'function'
+            ? bridge.setSessionDraft(bound, fallbackPrompt)
+            : false
+        if (ok) setToast(`已将 [${ribId} · ${ribName}] 上下文预填到该节点会话输入框（未发送，按回车才开始）`)
+        else setToast('宿主未能预填输入框；请在该节点会话里手动粘贴上下文')
         return ok
       }
 
@@ -4386,7 +4446,7 @@ export function createWorkbenchPanel(React) {
       })
       if (!isCurrentContext()) return
       if (opened) {
-        setToast('已打开「AI 主线讨论」自己的独立会话：讨论清楚并在会话里明确确认后，AI 才会创建主支与分支')
+        setToast('已打开「AI 主线讨论」自己的独立会话：讨论脚手架已预填（未发送）；你们谈清楚并明确确认后，AI 才会创建主支与分支')
         return
       }
       // 会话确实不可用时才回退旧工作流（只读方案弹窗，确认后才创建）。
@@ -5118,13 +5178,17 @@ export function createWorkbenchPanel(React) {
               if (stored === undefined || result.created) {
                 lineageFingerprintRef.current[normalized] = fingerprint
               } else if (stored !== fingerprint && typeof options.contextText === 'string' && options.contextText) {
-                const reinjected = await bridge.promptSession(result.sessionId, options.contextText)
+                // 只预填草稿，不自动发送：用户明确要求点击不要自动开始（省 token）。
+                const reinjected =
+                  typeof bridge.setSessionDraft === 'function'
+                    ? bridge.setSessionDraft(result.sessionId, options.contextText)
+                    : false
                 lineageFingerprintRef.current[normalized] = fingerprint
                 if (isStillCurrent()) {
                   setToast(
                     reinjected
-                      ? `${options.label || normalized}：上级分支成果已更新，最新递归上下文已重新注入该会话`
-                      : `${options.label || normalized}：上级分支成果已更新，但重新注入失败；请在该会话中手动补上下文`,
+                      ? `${options.label || normalized}：上级分支成果已更新，最新递归上下文已预填到输入框（未发送）`
+                      : `${options.label || normalized}：上级分支成果已更新，但预填输入框失败；请在该会话中手动补上下文`,
                   )
                 }
                 return result.sessionId
@@ -5133,20 +5197,22 @@ export function createWorkbenchPanel(React) {
             if (result.created) {
               setToast(
                 result.injected
-                  ? `${options.label || normalized}：已新建独立会话，递归分支结果已作为上下文下发`
-                  : `${options.label || normalized}：已新建独立会话，但上下文未注入；可再次点开重试`,
+                  ? `${options.label || normalized}：已新建独立会话，递归分支结果已预填到输入框（未发送）`
+                  : `${options.label || normalized}：已新建独立会话，但上下文预填失败；可再次点开重试`,
               )
             } else if (options.alwaysInject && options.contextText) {
-              // 入口显式要求每次点开都带脚手架（如目标讨论/主线讨论）：
-              // 绑定已存在时也要重新注入，否则历史恢复了但模型看不到本轮上下文。
-              const reinjected = await bridge.promptSession(result.sessionId, options.contextText)
+              // 入口要求每次点开都带脚手架：只预填草稿，等研究者按回车再发送。
+              const reinjected =
+                typeof bridge.setSessionDraft === 'function'
+                  ? bridge.setSessionDraft(result.sessionId, options.contextText)
+                  : false
               setToast(
                 reinjected
-                  ? `${options.label || normalized}：已切到该节点的独立会话，并重新注入上下文`
-                  : `${options.label || normalized}：已切到该节点的独立会话；上下文重新注入失败`,
+                  ? `${options.label || normalized}：已切到该节点的独立会话，脚手架已预填（未发送，按回车才开始）`
+                  : `${options.label || normalized}：已切到该节点的独立会话；脚手架预填失败`,
               )
             } else {
-              setToast(`${options.label || normalized}：已切到该节点的独立会话（历史记录已恢复）`)
+              setToast(`${options.label || normalized}：已切到该节点的独立会话（历史记录已恢复，未自动发送）`)
             }
             return result.sessionId
           } catch (problem) {

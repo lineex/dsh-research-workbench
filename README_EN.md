@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="https://img.shields.io/badge/version-4.10.3-blue.svg" alt="Version 4.10.3" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-4.10.4-blue.svg" alt="Version 4.10.4" /></a>
   <a href="https://github.com/lineex/dsh-research-workbench"><img src="https://img.shields.io/badge/DeepSeek%20Harness-Official%20Plugin-green.svg" alt="DSH Plugin" /></a>
   <a href="CONTRACT.md"><img src="https://img.shields.io/badge/protocol-research--dag%20v1.3-orange.svg" alt="Protocol" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
@@ -79,6 +79,7 @@ Every agent operates within an immutable four-tier inheritance snapshot:
 - **Honest delivery**: Branch directives and peer-branch messages are still written to the workspace files, and are additionally delivered to the target branch's own native session when one exists — the UI says so when it does not.
 - **Human decisions stay human**: Accept/reject and final confirmation remain modal, human-only buttons; opening a discussion session never performs them.
 - **Stale bindings self-heal** (v4.10.2): if a saved session id no longer exists (session deleted, or profile/data directory changed), opening the node recreates the session and overwrites the binding instead of sitting forever on "not connected". When it truly cannot connect, the middle pane shows the reason and a `Retry` button.
+- **No auto-start on click** (v4.10.4): opening a node or a discussion entry only creates/restores that session's own conversation and **pre-fills the recursive context as a draft** — no message is sent, so clicking around never spends tokens. Sending happens only when you press Enter, or explicitly use "send directive / send message".
 
 ### 3. "Module 0" & Eight-Layer Hypothesis Audit
 - **Goal-as-Module**: A dedicated "Module 0" for defining research goals.

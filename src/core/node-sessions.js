@@ -383,10 +383,47 @@ export function createSessionBridge(services) {
     },
 
     /**
-     * 往指定会话发一条提示词（递归上下文注入）。
+     * 把一段文字放进该会话的**输入框草稿**，不发送、不触发模型。
      *
-     * 只在该会话已存在时可用；不等待模型执行完成——注入成功即返回，
-     * 由用户在原生会话里继续对话（工作台不代替用户判断结果）。
+     * 为什么需要：用户明确要求「每次点击不要自动开始，太费 token」。
+     * 打开节点/讨论入口时只预填上下文，让研究者自己检查后按回车；
+     * 自动 prompt 会直接烧掉一轮模型调用。
+     *
+     * 优先写宿主原生会话的草稿存储（Web 客户端用 localStorage 的
+     * `dsh.conversation.<id>` 恢复草稿）；写不进去也不影响会话打开。
+     *
+     * @returns {boolean} 是否至少写入成功一处（失败不报错，仅返回 false）。
+     */
+    setSessionDraft(sessionId, text) {
+      const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+      const body = typeof text === 'string' ? text : ''
+      if (!id || !body) return false
+      let written = false
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          const key = `dsh.conversation.${id}`
+          const raw = localStorage.getItem(key)
+          let stored = {}
+          try {
+            stored = raw ? JSON.parse(raw) || {} : {}
+          } catch {
+            stored = {}
+          }
+          stored.draft = body
+          localStorage.setItem(key, JSON.stringify(stored))
+          written = true
+        }
+      } catch {
+        /* 隐私模式 / 存储不可用时静默降级 */
+      }
+      return written
+    },
+
+    /**
+     * 往指定会话发一条提示词（显式发送动作，会触发模型）。
+     *
+     * ⚠ 只允许在「用户明确按了发送/指令」时调用；打开节点、切换会话、
+     * 预填上下文一律用 setSessionDraft，否则每次点击都会烧一轮 token。
      */
     async promptSession(sessionId, text) {
       const id = typeof sessionId === 'string' ? sessionId.trim() : ''
@@ -427,6 +464,8 @@ export function createSessionBridge(services) {
  * @param {(key:string)=>Promise<string|null>} options.lookupBinding 查已绑定会话
  * @param {(key:string, sessionId:string)=>Promise<void>} options.saveBinding 持久化绑定
  * @param {()=>Promise<string>} [options.buildContext] 编译递归上下文文本；可选
+ * @param {boolean} [options.sendContext] true=把上下文作为消息发送（会触发模型）；
+ *        缺省 false=只预填输入框草稿，用户自己按回车（避免每次点击都烧 token）。
  * @returns {Promise<{sessionId:string, created:boolean, injected:boolean, opened:boolean, saved?:boolean}>}
  */
 export async function ensureNodeSession(bridge, options) {
@@ -462,7 +501,7 @@ export async function ensureNodeSession(bridge, options) {
 
   const sessionId = await bridge.createSession(opts.cwd)
 
-  // 新会话：注入递归上下文。
+  // 新会话的上下文：用户要求点击不自动开始 → 默认只预填输入框草稿。
   let injected = false
   let contextText = ''
   try {
@@ -471,7 +510,12 @@ export async function ensureNodeSession(bridge, options) {
     contextText = ''
   }
   if (contextText) {
-    injected = await bridge.promptSession(sessionId, contextText).catch(() => false)
+    if (opts.sendContext === true) {
+      // 仅显式发送场景（如用户按了「发送指令」）才允许触发模型。
+      injected = await bridge.promptSession(sessionId, contextText).catch(() => false)
+    } else if (typeof bridge.setSessionDraft === 'function') {
+      injected = bridge.setSessionDraft(sessionId, contextText)
+    }
   }
 
   // 无论注入是否成功都要落盘：否则每次重试都会新建一个会话（会话泄漏）。
