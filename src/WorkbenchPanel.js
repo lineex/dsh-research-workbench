@@ -4925,7 +4925,11 @@ export function createWorkbenchPanel(React) {
         if (!normalized) return null
 
         // 点节点 = 回到这个节点自己的会话；退出「动作入口会话」的聚焦。
-        if (!normalized.startsWith('action:')) setSessionFocus('')
+        if (!normalized.startsWith('action:')) {
+          setSessionFocus('')
+          // 目标卡编辑器只在「看目标」时需要；点开节点会话就收起它，让原生会话拿回整栏。
+          setGoalOpen(false)
+        }
 
         /**
          * Web 槽位路径（本机 DSH）：没有 desktopWorkbenches，但有官方

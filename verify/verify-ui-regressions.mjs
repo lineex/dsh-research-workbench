@@ -82,8 +82,19 @@ assert.equal(editorOpened, true, 'clicking the goal tile should open the goal ed
 const goalEditor = h('div', { className: 'rdw-goal-card-view' }, 'goal editor')
 const openedStage = renderFishboneView(h, Object.assign({}, fishboneProps, { goalCardNode: goalEditor }))
 const goalPane = findNode(openedStage, (node) => node.props && node.props.className === 'rdw-pane-middle rdw-pane-focus rdw-goal-editor-pane')
-assert.ok(goalPane, 'open editor should replace the visible middle-pane conversation area')
+assert.ok(goalPane, '打开目标卡时应把编辑器放进中栏（左右分栏）')
 assert.ok(findNode(goalPane, (node) => node === goalEditor), 'goal editor node should be mounted inside the middle pane')
+// 硬要求：原生会话窗口最重要——编辑目标卡时不能把会话窗口卸载/藏掉。
+const sessionSlot = findNode(openedStage, (node) => node.props && node.props.key === 'middle-session-slot')
+assert.ok(sessionSlot, '编辑器打开时中栏必须保留固定的原生会话槽位')
+assert.ok(
+  findNode(sessionSlot, (node) => node.props && node.props.className === 'rdw-chat-tabs-bar'),
+  '编辑器打开时原生会话区（对话/轨迹与输入框）必须仍然渲染，不能被编辑器替换',
+)
+assert.ok(
+  findNode(openedStage, (node) => node.props && node.props.className === 'rdw-chat-tabs-bar'),
+  '中栏原生会话在编辑器打开时仍可见（不依赖条件渲染）',
+)
 const goalRightPane = findNode(openedStage, (node) => node.props && node.props.className === 'rdw-pane right rdw-goal-context-pane')
 assert.ok(goalRightPane, 'goal editing should show contextual help rather than the branch result inspector')
 assert.equal(findNode(goalRightPane, (node) => node.type === 'button'), null, 'goal edit mode must not expose branch merge actions')

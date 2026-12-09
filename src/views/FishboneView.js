@@ -1644,6 +1644,8 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
          * 会以内容高度为基准循环，导致内部 100% 子树塌陷。 */
         minHeight: 0,
         minWidth: 0,
+        /* 目标卡编辑器打开时它与编辑器并列，必须能自己撑满这一半。 */
+        flex: '1 1 auto',
         overflow: 'hidden',
         /* 中栏是唯一「抬起来」的面：纯白 + 投影，左右两栏退成底板。 */
         background: 'var(--rdw-focus-surface)',
@@ -1975,6 +1977,9 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             ? h(
                 'span',
                 {
+                  title: nativeSessionReady
+                    ? '原生会话：与 DSH 原生对话同一套窗口，/ 指令、技能与工具都照常可用'
+                    : '该节点的原生会话尚未连上',
                   style: {
                     padding: '2px 8px',
                     borderRadius: 'var(--rdw-r-pebble-sm)',
@@ -2319,32 +2324,72 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         : null,
     ),
   )
-  const middlePane = options.goalCardNode
+  /**
+   * 中栏外壳：**原生会话窗口始终挂载、始终可见**。
+   *
+   * 用户硬要求：「保持原生的会话窗口最重要，可以调用很多技能」。
+   * 所以打开研究目标卡编辑器时，不再用它替换中栏，而是中栏左右分栏：
+   *   左 = 目标卡编辑器，右 = 这个节点自己的原生会话（完整原生视图，/ 技能照常可用）。
+   *
+   * 会话槽位用固定 key、固定位置，开关编辑器只增减左侧兄弟节点，
+   * 不会让宿主 portal 重挂、草稿丢失。
+   */
+  const middleSessionSlot = h(
+    'div',
+    {
+      key: 'middle-session-slot',
+      style: {
+        flex: options.goalCardNode ? '1 1 44%' : '1 1 auto',
+        minWidth: options.goalCardNode ? 300 : 0,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      },
+    },
+    sessionMiddlePane,
+  )
+  const middleGoalEditorSlot = options.goalCardNode
     ? h(
         'div',
         {
-          className: 'rdw-pane-middle rdw-pane-focus rdw-goal-editor-pane',
+          key: 'middle-goal-editor-slot',
           style: {
-            margin: 0,
-            padding: 0,
+            flex: '1 1 56%',
+            minWidth: 0,
+            minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
-            minHeight: 0,
-            minWidth: 0,
-            overflow: 'hidden',
-            background: 'var(--rdw-focus-surface)',
-            border: '1px solid var(--rdw-focus-line)',
+            overflowY: 'auto',
             borderRadius: 'var(--rdw-r-blob)',
-            boxShadow: 'var(--rdw-focus-shadow)',
+            border: '1px solid var(--rdw-warm-line)',
+            background: 'var(--rdw-organic-surface)',
+            padding: '6px 8px',
           },
         },
-        h(
-          'div',
-          { style: { flex: '1 1 auto', minHeight: 0, minWidth: 0, overflowY: 'auto' } },
-          options.goalCardNode,
-        ),
+        options.goalCardNode,
       )
-    : sessionMiddlePane
+    : null
+  const middlePane = h(
+    'div',
+    {
+      className: options.goalCardNode
+        ? 'rdw-pane-middle rdw-pane-focus rdw-goal-editor-pane'
+        : 'rdw-pane-middle rdw-pane-focus',
+      style: {
+        margin: 0,
+        minHeight: 0,
+        minWidth: 0,
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: options.goalCardNode ? 'row' : 'column',
+        alignItems: 'stretch',
+        gap: options.goalCardNode ? 10 : 0,
+      },
+    },
+    middleGoalEditorSlot,
+    middleSessionSlot,
+  )
 
   // 3. 右栏 · 结果面板（产物预览与合并）
   //    参照 EvoResearch 的检查器面板（evo-inspector）：纸面留白、衬线小标题、
