@@ -1467,6 +1467,11 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
   // 宿主即使没有可显示的会话也会注入节点；只有归属匹配时才会解除其 display:none。
   const hasNativeConversation = Boolean(options.conversationNode)
   const nativeSessionReady = hasNativeConversation && Boolean(options.sessionBound)
+  const sessionPending = Boolean(options.sessionPending)
+  /** 正在连接时槽位保持挂载并盖遮罩；只有彻底失败才退回「未连接」引导页。 */
+  const nativeSlotVisible = hasNativeConversation && (nativeSessionReady || sessionPending)
+  /** 会话身份徽标的真实状态：连接中 > 已绑定 > 未连接，不能只按意图显示。 */
+  const sessionStateText = sessionPending ? '连接中…' : options.sessionBound ? '独立会话' : '未连接'
 
   const priorContextNode = hasPriorContext
     ? h(
@@ -1903,6 +1908,69 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          /* 中栏当前会话身份：每个节点/每个沟通入口都是**自己的**独立会话。
+             入口会话额外给一个「返回节点会话」，避免用户被困在入口会话里。 */
+          options.activeSession
+            ? h(
+                'span',
+                {
+                  key: 'active-session',
+                  title:
+                    sessionStateText === '未连接'
+                      ? `「${options.activeSession.label}」的独立会话尚未连上`
+                      : sessionPending
+                        ? `正在连接「${options.activeSession.label}」的独立会话…`
+                        : options.activeSession.isAction
+                          ? `当前显示「${options.activeSession.label}」入口自己的独立会话（与节点会话分开）`
+                          : `当前显示「${options.activeSession.label}」自己的独立会话`,
+                  style: {
+                    padding: '2px 8px',
+                    borderRadius: 'var(--rdw-r-pebble-sm)',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color:
+                      sessionStateText === '未连接'
+                        ? 'var(--rdw-st-rejected)'
+                        : sessionPending
+                          ? 'var(--rdw-soil)'
+                          : options.activeSession.isAction
+                            ? 'var(--rdw-teal-ink)'
+                            : 'var(--rdw-organic-ink-2)',
+                    background:
+                      sessionStateText === '未连接'
+                        ? 'color-mix(in srgb,var(--rdw-st-rejected) 10%,transparent)'
+                        : options.activeSession.isAction
+                          ? 'color-mix(in srgb,var(--rdw-teal) 16%,transparent)'
+                          : 'color-mix(in srgb,var(--rdw-sage-tint) 12%,transparent)',
+                    border: `1px solid color-mix(in srgb,${sessionStateText === '未连接' ? 'var(--rdw-st-rejected)' : options.activeSession.isAction ? 'var(--rdw-teal)' : 'var(--rdw-warm-line)'} 32%,transparent)`,
+                  },
+                },
+                `${options.activeSession.label} · ${sessionStateText}`,
+              )
+            : null,
+          options.activeSession && options.activeSession.isAction && typeof options.onExitActiveSession === 'function'
+            ? h(
+                'button',
+                {
+                  key: 'exit-action-session',
+                  type: 'button',
+                  className: 'rdw-organic-btn',
+                  title: '回到当前选中节点自己的会话',
+                  style: {
+                    padding: '2px 8px',
+                    borderRadius: 'var(--rdw-r-pebble-sm)',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: 'var(--rdw-organic-ink-2)',
+                    background: 'transparent',
+                    border: '1px solid var(--rdw-warm-line)',
+                    cursor: 'pointer',
+                  },
+                  onClick: () => call(options.onExitActiveSession),
+                },
+                '← 返回节点会话',
+              )
+            : null,
           options.conversationNode
             ? h(
                 'span',
@@ -1975,7 +2043,7 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
               key: 'native-conversation',
               className: 'rdw-native-slot',
               style: {
-                display: middleTab === 'chat' && nativeSessionReady ? 'flex' : 'none',
+                display: middleTab === 'chat' && nativeSlotVisible ? 'flex' : 'none',
                 flex: '1 1 auto',
                 height: 0,
                 minHeight: 0,
@@ -2022,9 +2090,34 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
               },
             },
             options.conversationNode,
+            /* 正在建立/切换绑定会话：槽位保持挂载（保留宿主 portal 与草稿），
+               上面盖一层提示。否则这段时间会露出宿主「当前会话」的内容，
+               看起来像节点会话串台。 */
+            options.sessionPending
+              ? h(
+                  'div',
+                  {
+                    key: 'session-pending',
+                    style: {
+                      position: 'absolute',
+                      inset: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      zIndex: 2,
+                      pointerEvents: 'none',
+                      fontSize: 12,
+                      color: 'var(--rdw-organic-ink-2)',
+                      background: 'color-mix(in srgb,var(--rdw-organic-surface) 84%,transparent)',
+                    },
+                  },
+                  '⏳ 正在连接该节点自己的会话…',
+                )
+              : null,
           )
         : null,
-      hasNativeConversation && !nativeSessionReady && middleTab === 'chat'
+      hasNativeConversation && !nativeSessionReady && !sessionPending && middleTab === 'chat'
         ? h(
             'div',
             {

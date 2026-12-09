@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="https://img.shields.io/badge/version-4.9.1-blue.svg" alt="Version 4.9.1" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-4.10.0-blue.svg" alt="Version 4.10.0" /></a>
   <a href="https://github.com/lineex/dsh-research-workbench"><img src="https://img.shields.io/badge/DeepSeek%20Harness-Official%20Plugin-green.svg" alt="DSH Plugin" /></a>
   <a href="CONTRACT.md"><img src="https://img.shields.io/badge/protocol-research--dag%20v1.3-orange.svg" alt="Protocol" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
@@ -73,6 +73,10 @@ Every agent operates within an immutable four-tier inheritance snapshot:
 ### 2. Zero-Cross-Talk Sessions
 - **Isolated History**: Clicking any module, branch, or goal instant-switches the context history. No crosstalk.
 - **Dynamic State Machine**: Automated session management ensures each node has a persistent, isolated dialogue history.
+- **Per-entry sessions** (v4.10): Discussion entries such as *Goal Discussion* and *AI Mainline Discussion* each own their own `action:<id>` native session — separate from the node session they are opened from. Reopening the same entry restores its history.
+- **Visible identity and a way back**: The middle pane header shows which session is displayed and offers `← back to node session` when you are inside an entry-owned session.
+- **Honest delivery**: Branch directives and peer-branch messages are still written to the workspace files, and are additionally delivered to the target branch's own native session when one exists — the UI says so when it does not.
+- **Human decisions stay human**: Accept/reject and final confirmation remain modal, human-only buttons; opening a discussion session never performs them.
 
 ### 3. "Module 0" & Eight-Layer Hypothesis Audit
 - **Goal-as-Module**: A dedicated "Module 0" for defining research goals.

@@ -144,6 +144,8 @@ function baseEnv(overrides = {}) {
     leaderLogError: '',
     selectedModule: null,
     selectedRib: null,
+    sessionFocus: '',
+    actionSessionLabels: {},
     ribWorkData: null,
     sessionView: null,
     sessionDraft: '',
@@ -213,6 +215,11 @@ function baseEnv(overrides = {}) {
     setLeaderLogError: setter(state, 'leaderLogError'),
     setSelectedModule: setter(state, 'selectedModule'),
     setSelectedRib: setter(state, 'selectedRib'),
+    setSessionFocus: setter(state, 'sessionFocus'),
+    setActionSessionLabels: setter(state, 'actionSessionLabels'),
+    actionSessionsRef: { current: new Map() },
+    nodeLineageRef: { current: {} },
+    lineageFingerprintRef: { current: {} },
     setRibWorkData: setter(state, 'ribWorkData'),
     setSessionView: setter(state, 'sessionView'),
     setSessionDraft: setter(state, 'sessionDraft'),
@@ -303,7 +310,18 @@ async function testGoalOpenCloseAndProjectSwitch() {
   // the A response arrives. The old A response must not hydrate B.
   const secondA = open()
   env.currentRootRef.current = ''
+  // 动作入口会话属于旧项目：切项目时必须清掉聚焦与标签，避免恢复出旧项目的讨论。
+  env.state.sessionFocus = 'action:goal-discussion'
+  env.state.actionSessionLabels = { 'goal-discussion': '研究目标讨论' }
+  env.actionSessionsRef.current.set('action:goal-discussion', { label: '研究目标讨论' })
+  env.nodeLineageRef.current['module:M10'] = 'A 的旧主支谱系'
+  env.lineageFingerprintRef.current['branch:M10/B10-01'] = 'fp-a'
   reset()
+  assert.equal(env.state.sessionFocus, '', '切换项目必须清空动作入口会话聚焦')
+  assert.deepEqual(env.state.actionSessionLabels, {}, '切换项目必须清空动作入口标签')
+  assert.equal(env.actionSessionsRef.current.size, 0, '切换项目必须清空动作入口上下文缓存')
+  assert.deepEqual(env.nodeLineageRef.current, {}, '切换项目必须清空递归谱系缓存（否则会把旧项目上下文注入新项目）')
+  assert.deepEqual(env.lineageFingerprintRef.current, {}, '切换项目必须清空谱系指纹（否则新项目首次注入被当成未变化）')
   env.currentRootRef.current = 'B'
   const openB = compileHandler('openGoalCard', { ...env, rootPath: 'B' })
   const secondB = openB()
@@ -465,6 +483,7 @@ async function testZoteroOrdering() {
 
 async function testNativeDiscussionStaleContext() {
   const goalSession = deferred()
+  const goalActions = []
   const goalEnv = baseEnv({
     rootPath: 'A',
     currentRootRef: { current: 'A' },
@@ -474,7 +493,10 @@ async function testNativeDiscussionStaleContext() {
     fishbone: { head: { title: 'A project' } },
     server: { project: { title: 'A project' } },
     buildGoalDiscussionPrompt: () => 'A prompt',
-    openSessionForNode: async () => goalSession.promise,
+    openActionSession: async (actionId) => {
+      goalActions.push(actionId)
+      return goalSession.promise
+    },
   })
   const startGoal = compileHandler('startGoalDiscussion', goalEnv)
   const goalRun = startGoal()
@@ -486,8 +508,10 @@ async function testNativeDiscussionStaleContext() {
   await goalRun
   assert.equal(goalEnv.state.toast, '', 'stale goal discussion must not toast after A→B→A')
   assert.equal(goalEnv.state.fileModal, null, 'stale goal discussion must not fall back to a file prompt')
+  assert.deepEqual(goalActions, ['goal-discussion'], '研究目标讨论必须使用自己的 action 会话键')
 
   const mainlineSession = deferred()
+  const mainlineActions = []
   let fallbackCount = 0
   const mainlineEnv = baseEnv({
     rootPath: 'A',
@@ -503,7 +527,10 @@ async function testNativeDiscussionStaleContext() {
     buildMainlineDiscussionPrompt: () => 'A mainline prompt',
     getKnownModules: () => [],
     getKnownBranches: () => [],
-    openSessionForNode: async () => mainlineSession.promise,
+    openActionSession: async (actionId) => {
+      mainlineActions.push(actionId)
+      return mainlineSession.promise
+    },
     openMainlinePlan: () => { fallbackCount += 1 },
   })
   const startMainline = compileHandler('startMainlineNativeDiscussion', mainlineEnv)
@@ -516,6 +543,7 @@ async function testNativeDiscussionStaleContext() {
   await mainlineRun
   assert.equal(mainlineEnv.state.toast, '', 'stale mainline discussion must not toast after A→B→A')
   assert.equal(fallbackCount, 0, 'stale mainline discussion must not open fallback planning')
+  assert.deepEqual(mainlineActions, ['mainline-plan'], 'AI 主线讨论必须使用自己的 action 会话键')
 }
 
 async function testOpenSessionContextRaces() {
@@ -663,7 +691,7 @@ async function testMainlinePromptIsolation() {
       prompts.push(value)
       return JSON.stringify(value)
     },
-    openSessionForNode: async (_node, options) => options,
+    openActionSession: async (_actionId, options) => options,
     openMainlinePlan: noOp,
   })
   const start = compileHandler('startMainlineNativeDiscussion', env)

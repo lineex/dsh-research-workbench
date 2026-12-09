@@ -347,6 +347,75 @@ assert.equal(
   '没有门禁数据时不渲染空块',
 )
 
+// ---------------------------------------------------------------- 中栏会话身份
+//
+// 用户要求「每个节点 / 每个沟通入口都有自己的独立会话」。界面必须如实说明当前
+// 显示的是谁的会话，并且不能在「还没连上」时说成已连接（那会露出宿主当前会话）。
+
+const conversationMarker = h('div', { className: 'native-conversation-marker' }, 'native conversation')
+const sessionStageProps = {
+  mode: 'stage',
+  fishbone: { head: { title: 'x' }, spine: [{ id: 'M40' }], ribs: [], totals: {} },
+  selectedModule: 'M40',
+  conversationNode: conversationMarker,
+}
+
+// ① 正在连接：显示「连接中…」并盖住回退槽位，不能显示成已连接。
+const pendingStage = renderFishboneView(h, Object.assign({}, sessionStageProps, {
+  sessionBound: false,
+  sessionPending: true,
+  activeSession: { key: 'action:goal-discussion', kind: 'action', id: 'goal-discussion', label: '研究目标讨论', isAction: true },
+}))
+const pendingText = JSON.stringify(pendingStage)
+assert.match(pendingText, /研究目标讨论 · 连接中…/, '连接中必须如实显示，不能提前宣称「独立会话」')
+assert.match(pendingText, /正在连接该节点自己的会话/, '连接中要盖住回退槽位，避免露出宿主当前会话')
+assert.doesNotMatch(pendingText, /连接当前任务的原生对话/, '连接中不应同时显示「未连接」引导页')
+
+// ② 连接失败：徽标写「未连接」，并给出重试入口（打开原生对话）。
+const failedStage = renderFishboneView(h, Object.assign({}, sessionStageProps, {
+  sessionBound: false,
+  sessionPending: false,
+  activeSession: { key: 'action:goal-discussion', kind: 'action', id: 'goal-discussion', label: '研究目标讨论', isAction: true },
+}))
+const failedText = JSON.stringify(failedStage)
+assert.match(failedText, /研究目标讨论 · 未连接/, '没有绑定时必须写「未连接」，不能冒充独立会话')
+assert.match(failedText, /连接当前任务的原生对话/, '未连接时要给出连接引导')
+assert.doesNotMatch(failedText, /正在连接该节点自己的会话/, '已结束的连接不能继续显示「连接中」')
+
+// ③ 已绑定：显示「独立会话」，动作入口额外给「返回节点会话」。
+let exitCalls = 0
+const boundStage = renderFishboneView(h, Object.assign({}, sessionStageProps, {
+  sessionBound: true,
+  sessionPending: false,
+  activeSession: { key: 'action:mainline-plan', kind: 'action', id: 'mainline-plan', label: 'AI 主线讨论', isAction: true },
+  onExitActiveSession: () => { exitCalls += 1 },
+}))
+const boundText = JSON.stringify(boundStage)
+assert.match(boundText, /AI 主线讨论 · 独立会话/, '已绑定必须显示入口名 + 独立会话')
+const exitButton = findNode(boundStage, (node) => node.type === 'button' && node.props && node.props.title === '回到当前选中节点自己的会话')
+assert.ok(exitButton, '动作入口会话必须提供「返回节点会话」按钮')
+exitButton.props.onClick()
+assert.equal(exitCalls, 1, '「返回节点会话」必须真的触发退出动作入口会话')
+
+// ④ 节点会话：同样显示节点名，但不显示「返回节点会话」。
+const nodeStage = renderFishboneView(h, Object.assign({}, sessionStageProps, {
+  sessionBound: true,
+  sessionPending: false,
+  activeSession: { key: 'branch:M40/B40-01', kind: 'branch', id: 'B40-01', label: '分支 B40-01', isAction: false },
+  onExitActiveSession: () => {},
+}))
+const nodeText = JSON.stringify(nodeStage)
+assert.match(nodeText, /分支 B40-01 · 独立会话/, '节点会话也要显示是谁的会话')
+assert.equal(
+  findNode(nodeStage, (node) => node.type === 'button' && node.props && node.props.title === '回到当前选中节点自己的会话'),
+  null,
+  '节点自己的会话不需要「返回节点会话」按钮',
+)
+
+// ⑤ 没有会话身份时不能凭空显示徽标。
+const anonymousStage = renderFishboneView(h, Object.assign({}, sessionStageProps, { sessionBound: false }))
+assert.doesNotMatch(JSON.stringify(anonymousStage), /· 独立会话/, '没有会话身份时不能显示「独立会话」徽标')
+
 console.log(
-  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card; stale approval banner with reasons; right-pane research gates with exception disclosure.',
+  'UI regression checks passed: goal editor context and drafts; pending review selection and action forwarding; right-pane stale-context notices with jump; pre-graft quality card; stale approval banner with reasons; right-pane research gates with exception disclosure; middle-pane session identity (pending/not-connected/bound/action-exit).',
 )

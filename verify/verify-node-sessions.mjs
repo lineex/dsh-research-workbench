@@ -193,6 +193,7 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
   assert.equal(result.injected, true, '新会话必须注入递归上下文')
   assert.deepEqual(ctx.calls.created, [{ cwd: '/project' }], '新会话必须落在项目目录')
   assert.deepEqual(order, ['prompt', 'save'], '注入必须先于落盘绑定（注入失败才不会留下空绑定）')
+  assert.equal(result.saved, true, '绑定写入成功必须如实上报 saved=true')
 }
 
 /* --------------- 8. 注入失败：仍落盘绑定，避免会话泄漏 --------------- */
@@ -219,8 +220,25 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
   assert.equal(result.sessionId, 'sess-fresh-2', '必须返回已建立的会话，供界面重试注入')
 }
 
-/* --------------- 9. 缺能力的桥必须抛可读错误 --------------- */
+/* --------------- 8b. 绑定写不进去：如实返回 saved=false（不能假装成功） --------------- */
 
+{
+  const ctx = fakeSessions({ created: 'sess-unbound' })
+  const b = createSessionBridge({ sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace })
+  const result = await ensureNodeSession(b, {
+    key: 'action:goal-discussion',
+    cwd: '/project',
+    lookupBinding: async () => null,
+    saveBinding: async () => {
+      throw new Error('E_READONLY 项目只读')
+    },
+    buildContext: async () => '讨论脚手架',
+  })
+  assert.equal(result.sessionId, 'sess-unbound', '绑定失败也要返回本次可用的会话')
+  assert.equal(result.saved, false, '绑定写入失败必须如实上报 saved=false，界面才能提示「重启后需重新点开」')
+}
+
+/* --------------- 9. 缺能力的桥必须抛可读错误 --------------- */
 await assert.rejects(
   () => ensureNodeSession(createSessionBridge(null), { key: 'goal' }),
   /原生会话能力/,

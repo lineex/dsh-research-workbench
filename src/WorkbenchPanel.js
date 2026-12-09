@@ -34,7 +34,7 @@ import {
   suggestNextModuleId,
 } from './core/constants.js'
 import { clearSavedGoalDraft, pendingGoalDraft, storeGoalDraft } from './core/goal-drafts.js'
-import { ensureNodeSession } from './core/node-sessions.js'
+import { actionKeyOf, describeSessionKey, ensureNodeSession } from './core/node-sessions.js'
 import { RDW_SKELETON_CSS, RDW_THEME_CSS, RDW_THEME_PRESET_CSS, RDW_THEME_IDS } from './core/theme.js'
 import {
   fetchBranchWork,
@@ -311,6 +311,20 @@ export function createWorkbenchPanel(React) {
     const [leaderFilter, setLeaderFilter] = React.useState('all')
     const [selectedModule, setSelectedModule] = React.useState(null)
     const [selectedRib, setSelectedRib] = React.useState(null)
+    /**
+     * 中栏当前聚焦的会话键（覆盖按节点自动推导的那个）。
+     *
+     * 需求：工作台里**任何能与研究者沟通的入口**都应有自己的原生会话与智能体。
+     * 点节点时聚焦该节点键；点「讨论/方案/指令」等入口时聚焦 `action:<id>`。
+     * 空串 = 跟随当前选中的节点。
+     */
+    const [sessionFocus, setSessionFocus] = React.useState('')
+    /** 动作入口键 → 展示名（中栏徽标用；与 actionSessionsRef 同步写入）。 */
+    const [actionSessionLabels, setActionSessionLabels] = React.useState({})
+    /** 动作入口键 → { label, contextText }（动作会话首次创建时要注入的上下文）。 */
+    const actionSessionsRef = React.useRef(new Map())
+    /** 等待某个会话就绪的调用方（入口按钮）：key → { resolve, timer }。 */
+    const sessionWaitersRef = React.useRef(new Map())
 
     const [sproutDialog, setSproutDialog] = React.useState(null)
     // v3.9：主支维护弹窗（新增 / 重命名）
@@ -469,6 +483,8 @@ export function createWorkbenchPanel(React) {
      * 切换节点/项目时释放旧引用，避免一直占着上一个会话的历史流。
      */
     const [activeSessionReference, setActiveSessionReference] = React.useState(null)
+    /** 中栏正在建立/切换绑定会话（用于徽标与引导页判定，避免切换瞬间闪「未连接」）。 */
+    const [sessionPending, setSessionPending] = React.useState(false)
     /** 正在自动建会话的节点键，防止 effect 重放导致重复新建。 */
     const creatingNodeRef = React.useRef(new Set())
     const selectedNodeKey = React.useMemo(() => {
@@ -478,39 +494,118 @@ export function createWorkbenchPanel(React) {
       return ''
     }, [selectedRib, selectedModule])
 
+    /**
+     * 中栏当前应该绑定的会话键。
+     *
+     * 动作入口（sessionFocus 非空）优先——点「研究目标讨论 / AI 主线讨论」后，
+     * 中栏要显示那个入口**自己的**会话，而不是继续显示选中节点的会话。
+     * 没有动作入口时回落到选中节点，再回落到研究目标（中栏永不空着）。
+     */
+    const activeSessionKey = React.useMemo(
+      () => sessionFocus || selectedNodeKey || (String(rootPath || '').trim() ? 'goal' : ''),
+      [sessionFocus, selectedNodeKey, rootPath],
+    )
+
+    /** 唤醒等待某个会话就绪的入口按钮；重复唤醒/超时唤醒都安全。 */
+    const resolveSessionWaiter = React.useCallback((key, sessionId) => {
+      if (!key) return
+      const waiter = sessionWaitersRef.current.get(key)
+      if (!waiter) return
+      sessionWaitersRef.current.delete(key)
+      try {
+        clearTimeout(waiter.timer)
+      } catch {
+        /* ignore */
+      }
+      waiter.resolve(sessionId || null)
+    }, [])
+
+    /** 等待某个会话就绪的入口按钮；超时后返回 null（绝不无限挂住点击）。 */
+    const waitForSessionReady = React.useCallback((key) => {
+      return new Promise((resolve) => {
+        const previous = sessionWaitersRef.current.get(key)
+        if (previous) {
+          try {
+            clearTimeout(previous.timer)
+          } catch {
+            /* ignore */
+          }
+          previous.resolve(null)
+          sessionWaitersRef.current.delete(key)
+        }
+        const timer = setTimeout(() => {
+          if (sessionWaitersRef.current.get(key)) sessionWaitersRef.current.delete(key)
+          resolve(null)
+        }, 30000)
+        sessionWaitersRef.current.set(key, { resolve, timer })
+      })
+    }, [])
+
     React.useEffect(() => {
       const bridge = typeof injected !== 'undefined' && injected ? injected.sessionBridge : null
       const targetRoot = String(rootPath || '').trim()
-      // 没有明确选中节点时，默认落到「研究目标」——中栏永远有一个原生会话窗口，
-      // 而不是空着或消失。
-      const nodeKey = selectedNodeKey || (targetRoot ? 'goal' : '')
+      // 动作入口优先；否则没有明确选中节点时默认落到「研究目标」——
+      // 中栏永远有一个原生会话窗口，而不是空着或消失。
+      const nodeKey = sessionFocus || selectedNodeKey || (targetRoot ? 'goal' : '')
+      /**
+       * 只是「打开工作台」时的默认会话：新建它，但不自动给模型发 prompt。
+       * 否则每次打开项目都会白烧一轮模型调用；用户点目标/节点时才注入上下文。
+       */
+      const implicitDefault = !sessionFocus && !selectedNodeKey && Boolean(targetRoot)
+      const actionEntry = sessionFocus ? actionSessionsRef.current.get(sessionFocus) || null : null
+      const settle = (sessionId) => resolveSessionWaiter(nodeKey, sessionId)
       if (!nodeKey || !targetRoot || !bridge || typeof bridge.retainSession !== 'function') {
         setActiveSessionReference(null)
+        setSessionPending(false)
+        settle(null)
         return undefined
       }
       let cancelled = false
       let reference = null
       setActiveSessionReference(null)
+      setSessionPending(true)
+      /** 本次绑定结束（成功/失败/取消都要收尾）：清 pending 并唤醒等待的入口按钮。 */
+      const finish = (sessionId) => {
+        if (!cancelled) setSessionPending(false)
+        settle(sessionId)
+      }
       ;(async () => {
         try {
           const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
-          if (cancelled) return
+          if (cancelled) {
+            finish(null)
+            return
+          }
           let sessionId = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
 
           /**
-           * 没有绑定 → **必须新建一个带递归上下文的新原生会话**，
+           * 没有绑定 → **必须新建一个带上下文的新原生会话**，
            * 不能消失、也不能拿别的会话顶替。
            *
-           * 新建流程（ensureNodeSession）：建会话 → 注入递归上下文 → 落盘绑定。
-           * creatingRef 防止同一节点被并发重复创建（effect 重放 / 快速切换）。
+           * 新建流程（ensureNodeSession）：建会话 → 注入上下文 → 落盘绑定。
+           * 上下文来源：动作入口自带（按钮提供），节点则取 host /node-lineage 的递归谱系。
+           * creatingRef 防止同一键被并发重复创建（effect 重放 / 快速切换）。
            */
           if (!sessionId) {
-            if (creatingNodeRef.current.has(nodeKey)) return
+            if (creatingNodeRef.current.has(nodeKey)) {
+              finish(null)
+              return
+            }
             creatingNodeRef.current.add(nodeKey)
             try {
-              const lineage = await fetchNodeLineage(targetRoot, nodeKey).catch(() => null)
-              if (cancelled) return
-              const contextText = lineage && lineage.ok && lineage.prompt ? lineage.prompt : ''
+              let contextText = ''
+              if (implicitDefault) {
+                contextText = ''
+              } else if (actionEntry && typeof actionEntry.contextText === 'string') {
+                contextText = actionEntry.contextText
+              } else {
+                const lineage = await fetchNodeLineage(targetRoot, nodeKey).catch(() => null)
+                if (cancelled) {
+                  finish(null)
+                  return
+                }
+                contextText = lineage && lineage.ok && lineage.prompt ? lineage.prompt : ''
+              }
               const created = await ensureNodeSession(bridge, {
                 key: nodeKey,
                 cwd: targetRoot,
@@ -524,35 +619,56 @@ export function createWorkbenchPanel(React) {
                 buildContext: async () => contextText,
               })
               sessionId = created && created.sessionId ? created.sessionId : ''
-              if (!cancelled && sessionId) {
+              if (!cancelled && sessionId && !implicitDefault) {
+                const name = (actionEntry && actionEntry.label) || '该节点'
                 setToast(
-                  created.injected
-                    ? '已为该节点新建原生会话，并注入递归分支上下文'
-                    : '已为该节点新建原生会话；递归上下文注入未成功，可点该节点重试',
+                  created.saved === false
+                    ? `已为${name}新建独立会话，但绑定未能写入项目；重启后需重新点开（本次可正常使用）`
+                    : created.injected
+                      ? `已为${name}新建独立原生会话，并注入上下文`
+                      : `已为${name}新建独立原生会话；上下文注入未成功，可再点一次重试`,
                 )
+              } else if (!cancelled && !sessionId && !implicitDefault) {
+                setToast(`${(actionEntry && actionEntry.label) || '该节点'}：原生会话未能创建；可再点一次重试`)
               }
             } finally {
               creatingNodeRef.current.delete(nodeKey)
             }
+          } else if (actionEntry && actionEntry.alwaysInject && actionEntry.contextText) {
+            // 已绑定：历史直接恢复。入口显式要求「每次点开都带脚手架」时才重新注入，
+            // 普通节点复用绝不重复注入，避免污染对话。
+            await bridge.promptSession(sessionId, actionEntry.contextText).catch(() => false)
+            if (cancelled) {
+              finish(null)
+              return
+            }
           }
 
-          if (cancelled || !sessionId) return
+          if (cancelled || !sessionId) {
+            finish(null)
+            return
+          }
           reference = bridge.retainSession(sessionId)
           if (cancelled) {
             bridge.releaseSession(reference)
+            finish(null)
             return
           }
           if (reference) setActiveSessionReference(reference)
+          finish(sessionId)
         } catch {
           /* 后端不可用：conversationNode 会回退到「当前会话」，窗口不会消失 */
+          finish(null)
         }
       })()
       return () => {
         cancelled = true
         if (reference) bridge.releaseSession(reference)
         setActiveSessionReference(null)
+        // 切换/卸载时唤醒还在等这个会话的入口按钮，避免点击一直挂着。
+        resolveSessionWaiter(nodeKey, null)
       }
-    }, [selectedNodeKey, rootPath, injected])
+    }, [activeSessionKey, sessionFocus, rootPath, injected, resolveSessionWaiter])
 
     /**
      * 中栏原生会话节点。
@@ -1612,6 +1728,13 @@ export function createWorkbenchPanel(React) {
       goalDraftRef.current = { project: '', draft: { card: {}, layers: [] }, dirty: false }
       setSelectedModule(null)
       setSelectedRib(null)
+      // 动作入口会话属于旧项目：清空聚焦与上下文，避免新项目里恢复出旧项目的讨论。
+      setSessionFocus('')
+      actionSessionsRef.current.clear()
+      setActionSessionLabels({})
+      // 递归谱系缓存/指纹按裸键保存：不清会在新项目里复读旧项目的主支上下文。
+      nodeLineageRef.current = {}
+      lineageFingerprintRef.current = {}
       setRibWorkData(null)
       setSessionView(null)
       setSessionDraft('')
@@ -1935,18 +2058,16 @@ export function createWorkbenchPanel(React) {
         : '')
       if (!isCurrentContext()) return
       const prompt = goalLineage ? `${basePrompt}\n\n${goalLineage}` : basePrompt
-      // v3.18：研究目标也绑定自己的会话——点过就恢复那轮讨论的历史，没点过才新建。
-      const goalSession = await openSessionForNode('goal', {
+      // 讨论入口拥有**自己**的会话（`action:goal-discussion`），
+      // 不再与「AI 主线讨论」共用研究目标节点的会话。
+      const goalSession = await openActionSession('goal-discussion', {
         label: '研究目标讨论',
         contextText: prompt,
         alwaysInject: true,
-        lineageFingerprint: goalFingerprint,
-        contextVersion,
-        projectRoot: target,
       })
       if (!isCurrentContext()) return
       if (goalSession) {
-        setToast('研究目标讨论：已打开该目标专属会话，讨论提示词已写入输入框，按回车开始讨论')
+        setToast('研究目标讨论：已打开该讨论入口自己的独立会话（历史会恢复），脚手架已作为首条消息下发')
         return
       }
       // 目标会话创建、激活或注入失败时，只提供提示词供手动恢复。
@@ -1981,15 +2102,27 @@ export function createWorkbenchPanel(React) {
     const sendBranchDirective = async (text) => {
       const spineList = fishbone && Array.isArray(fishbone.spine) ? fishbone.spine : []
       const ribList = fishbone && Array.isArray(fishbone.ribs) ? fishbone.ribs : []
+      const directiveText = String(text || '').trim()
       const mod = (ribWorkData && ribWorkData.module && ribWorkData.module.id) || (sessionView && sessionView.module) || selectedModule || (spineList[0] && spineList[0].id) || 'M10'
       const br = (ribWorkData && ribWorkData.branch && ribWorkData.branch.id) || (sessionView && sessionView.branch) || selectedRib || (ribList[0] && ribList[0].id) || 'B10-01'
-      if (!mod || !br || !text.trim()) return
+      if (!mod || !br || !directiveText) return
       setSessionSending(true)
       try {
-        const payload = await postBranchDirective(rootPath, mod, br, text.trim(), 'human')
+        const payload = await postBranchDirective(rootPath, mod, br, directiveText, 'human')
         if (!alive.current) return
         if (payload && payload.ok) {
-          setToast('指令已送达工作区 DIRECTIVES.md')
+          // 「发送指令」= 与该分支自己的智能体对话：除了落盘 DIRECTIVES.md，
+          // 还要投递给它自己的会话（有绑定才投递，绝不改投到别的会话）。
+          const delivered = await promptBoundNodeSession(
+            `branch:${mod}/${br}`,
+            `【研究者指令】\n${directiveText}\n\n请按此指令推进本分支；完成或受阻时在交接里说明。`,
+          )
+          if (!alive.current) return
+          setToast(
+            delivered
+              ? '指令已送达工作区 DIRECTIVES.md，并已投递给该分支自己的独立智能体'
+              : '指令已送达工作区 DIRECTIVES.md（该分支独立会话尚未创建；点开分支即可创建）',
+          )
           setSessionDraft('')
           const updated = await fetchBranchWork(rootPath, mod, br)
           if (alive.current && updated && updated.ok) {
@@ -2069,10 +2202,6 @@ export function createWorkbenchPanel(React) {
         }
       }
       const currentSession = activeSession()
-      if (!ownsActiveSession(currentSession)) {
-        setToast('当前会话未绑定到本工作台；为避免串入其他对话，未注入分支上下文，请先绑定目标会话')
-        return false
-      }
       const curSession = currentSession
 
       // 快速前置构造 prompt（确保点击后 0ms 立即注入输入框）
@@ -2099,6 +2228,42 @@ export function createWorkbenchPanel(React) {
         return injectTextToComposer(text, curSession)
       }
 
+      /**
+       * Web 槽位路径：没有 hostService 的「当前会话」概念，
+       * 直接投递给**该节点自己的独立会话**（动作入口会话优先，否则该分支节点会话）。
+       * 绝不改投到别的会话，避免把分支上下文串进别的研究对话。
+       */
+      if (!hostService) {
+        const bridge = injected && injected.sessionBridge ? injected.sessionBridge : null
+        // 「注入上下文」的目标是**当前分支节点会话**；动作入口会话是讨论入口，
+        // 不能把分支上下文灌进里面（那会把两段对话混在一起）。
+        const targetKey = moduleId && ribId ? `branch:${moduleId}/${ribId}` : sessionFocus
+        if (!bridge || typeof bridge.promptSession !== 'function' || !targetKey) {
+          setToast('宿主未提供原生会话能力；请在该分支自己的会话里手动粘贴上下文')
+          return false
+        }
+        let bound = ''
+        try {
+          const got = await postRibOp({ project: rootPath, op: 'session-get', key: targetKey })
+          bound = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
+        } catch {
+          bound = ''
+        }
+        if (!bound) {
+          setToast('该节点还没有自己的独立会话；先点开该节点（会自动建会话）再注入上下文')
+          return false
+        }
+        const ok = await bridge.promptSession(bound, fallbackPrompt)
+        if (ok) setToast(`已将 [${ribId} · ${ribName}] 上下文注入该节点自己的独立会话`)
+        else setToast('上下文注入失败；请在该节点会话里手动补上下文')
+        return ok
+      }
+
+      if (!ownsActiveSession(currentSession)) {
+        setToast('当前会话未绑定到本工作台；为避免串入其他对话，未注入分支上下文，请先绑定目标会话')
+        return false
+      }
+
       // 立即在前端注入预备 prompt；每次写入都重新确认目标仍是当前会话。
       const injected = applyToComposer(fallbackPrompt)
       if (!injected) {
@@ -2121,7 +2286,7 @@ export function createWorkbenchPanel(React) {
         setToast(`已将 [${ribId} · ${ribName}] 上下文注入会话框`)
       }
       return true
-    }, [rootPath, selectedRib, selectedModule, fishbone, ribWorkData, hostService, injected.entry])
+    }, [rootPath, selectedRib, selectedModule, fishbone, ribWorkData, hostService, injected, sessionFocus])
 
     /**
      * 对话选区或消息一键自动创建分支（无需复杂弹窗，全自动推导模块、序号并创建）。
@@ -2220,12 +2385,20 @@ export function createWorkbenchPanel(React) {
     const sendRibMessage = async (target, text) => {
       const to = String((target && target.id) || '').trim()
       const from = String((sessionView && sessionView.branch) || '').trim()
+      const toModule = String((target && target.module) || (sessionView && sessionView.module) || selectedModule || '').trim()
       const body = String(text || '').trim()
       if (!to || !from || !body) return
       const result = await execute({ action: 'message', to, from, text: body })
       if (result && result.ok) {
+        // 同伴通讯 = 与目标分支自己的智能体对话：已建会话才投递，绝不改投别的会话。
+        const delivered = toModule
+          ? await promptBoundNodeSession(
+              `branch:${toModule}/${to}`,
+              `【来自分支 ${from} 的同伴消息】\n${body}`,
+            )
+          : false
         setRibMessage(null)
-        setToast(`已投递消息到 ${to}`)
+        setToast(delivered ? `已投递消息到 ${to}，并送达该分支自己的独立智能体` : `已投递消息到 ${to}（该分支独立会话尚未创建）`)
         const current = sessionView
         if (current && current.branch === from) {
           const updated = await fetchBranchWork(rootPath, current.module, current.branch)
@@ -4060,7 +4233,7 @@ export function createWorkbenchPanel(React) {
       const contextVersion = projectContextVersion.current
       const isCurrentContext = () => alive.current && projectContextVersion.current === contextVersion && sameProjectRoot(currentRootRef.current, target)
       if (!isCurrentContext()) return
-      if (!conversationNode || !hostService || !canStartChat) {
+      if (!conversationNode) {
         openMainlinePlan()
         return
       }
@@ -4085,19 +4258,17 @@ export function createWorkbenchPanel(React) {
         })),
         existingBranches: getKnownBranches().map((branch) => ({ id: branch.id, module: branch.module })),
       })
-      const opened = await openSessionForNode('goal', {
-        label: 'AI 主线创建',
+      const opened = await openActionSession('mainline-plan', {
+        label: 'AI 主线讨论',
         contextText: prompt,
         alwaysInject: true,
-        contextVersion,
-        projectRoot: target,
       })
       if (!isCurrentContext()) return
       if (opened) {
-        setToast('已打开研究目标原生会话：请在会话中讨论主线，明确确认后 AI 才会创建主支与分支')
+        setToast('已打开「AI 主线讨论」自己的独立会话：讨论清楚并在会话里明确确认后，AI 才会创建主支与分支')
         return
       }
-      // 宿主切换失败时不阻塞旧工作流，仍可通过只读方案弹窗确认后创建。
+      // 会话确实不可用时才回退旧工作流（只读方案弹窗，确认后才创建）。
       if (alive.current) openMainlinePlan()
     }
 
@@ -4625,7 +4796,13 @@ export function createWorkbenchPanel(React) {
        * 就把已经渲染好的原生会话判成「未连接」——那会把窗口整块换成引导页，
        * 也就是用户报的「原生会话窗口不见了」。
        */
-      if (!hostService) return Boolean(activeSessionReference || conversationNode)
+      if (!hostService) {
+        const bridge = injected && injected.sessionBridge ? injected.sessionBridge : null
+        // 有桥却还没拿到会话引用时，不能宣称「已连接」——那会把宿主当前会话
+        //（甚至别的项目）当成这个节点的对话。
+        if (bridge && bridge.available) return Boolean(activeSessionReference || sessionPending)
+        return Boolean(conversationNode)
+      }
       if (!hostService || !hostSessionId) return false
       const myId = getWorkbenchId()
       try {
@@ -4642,16 +4819,17 @@ export function createWorkbenchPanel(React) {
     })()
 
     /**
-     * 宿主是否提供「新建/连接会话」能力（不同版本方法名略有差异，逐个探测）。
+     * 宿主是否提供「新建/连接会话」能力。
      *
-     * 只在整页框架路径（hostService）下成立：槽位路径没有会话绑定 API，
-     * 中栏直接渲染宿主当前选中的原生会话，不需要也不应该再给「新建会话」按钮。
+     * 两条路径都算：
+     *   - 整页框架路径（hostService）：showSession/openSession/ensureSession；
+     *   - Web 槽位路径（sessionBridge）：sessions.create + retain/SessionProvider。
+     * 旧实现只认 hostService，导致 Web 上「打开原生对话」按钮永远禁用。
      */
     const canStartChat = Boolean(
-      hostService && rootPath &&
-        (typeof hostService.ensureSession === 'function' ||
-         typeof hostService.newWorkspaceSession === 'function' ||
-         typeof hostService.newSession === 'function'),
+      rootPath &&
+        (Boolean(hostService) ||
+          Boolean(injected && injected.sessionBridge && injected.sessionBridge.available)),
     )
 
     /**
@@ -4661,7 +4839,8 @@ export function createWorkbenchPanel(React) {
      * v3.6 优化：优先使用 ensureSession 自动关联当前项目目录的工作区与原生会话。
      */
     const startChat = (target = {}) => {
-      if (!hostService || !rootPath) {
+      const bridge = injected && injected.sessionBridge ? injected.sessionBridge : null
+      if (!rootPath || (!hostService && !(bridge && bridge.available))) {
         setToast('请先打开项目，并确认宿主支持原生会话')
         return
       }
@@ -4745,6 +4924,9 @@ export function createWorkbenchPanel(React) {
         const normalized = typeof key === 'string' ? key.trim() : ''
         if (!normalized) return null
 
+        // 点节点 = 回到这个节点自己的会话；退出「动作入口会话」的聚焦。
+        if (!normalized.startsWith('action:')) setSessionFocus('')
+
         /**
          * Web 槽位路径（本机 DSH）：没有 desktopWorkbenches，但有官方
          * `sessions.create` / `uiWorkspace.openSession`。
@@ -4819,6 +5001,15 @@ export function createWorkbenchPanel(React) {
                 result.injected
                   ? `${options.label || normalized}：已新建独立会话，递归分支结果已作为上下文下发`
                   : `${options.label || normalized}：已新建独立会话，但上下文未注入；可再次点开重试`,
+              )
+            } else if (options.alwaysInject && options.contextText) {
+              // 入口显式要求每次点开都带脚手架（如目标讨论/主线讨论）：
+              // 绑定已存在时也要重新注入，否则历史恢复了但模型看不到本轮上下文。
+              const reinjected = await bridge.promptSession(result.sessionId, options.contextText)
+              setToast(
+                reinjected
+                  ? `${options.label || normalized}：已切到该节点的独立会话，并重新注入上下文`
+                  : `${options.label || normalized}：已切到该节点的独立会话；上下文重新注入失败`,
               )
             } else {
               setToast(`${options.label || normalized}：已切到该节点的独立会话（历史记录已恢复）`)
@@ -5196,6 +5387,98 @@ export function createWorkbenchPanel(React) {
       [hostService, injected.entry, rootPath, injectTextToComposer],
     )
 
+    /**
+     * 打开某个「沟通入口」自己的独立原生会话（独立智能体）。
+     *
+     * 需求：每个分支/主支/研究目标有独立会话之外，工作台里**任何一个能与研究者
+     * 沟通的按钮**（研究目标讨论、AI 主线讨论、分支指令……）也要能拥有自己的会话，
+     * 而不是全部复用节点会话或宿主的「当前会话」。
+     *
+     * 做法：
+     *   ① 生成 `action:<id>` 键（与宿主 normalizeSessionKey 同一套规则）；
+     *   ② 把入口自带上下文登记到 actionSessionsRef，中栏 effect 建会话时直接用它；
+     *   ③ 把中栏聚焦到该键（覆盖当前选中节点），并等待会话就绪后返回 sessionId。
+     *
+     * 人类判断（满意/驳回/确认）仍走原来的弹窗与人工按钮，不会被这个会话替代。
+     */
+    const openActionSession = React.useCallback(
+      async (actionId, options = {}) => {
+        const targetRoot = String(rootPath || '').trim()
+        if (!targetRoot) {
+          setToast('请先打开一个课题项目')
+          return null
+        }
+        const key = actionKeyOf(actionId)
+        const label = String(options.label || '').trim() || '该入口'
+        if (!key) {
+          setToast(`${label}：入口标识不合法，无法创建独立会话`)
+          return null
+        }
+        const entry = {
+          label,
+          contextText: typeof options.contextText === 'string' ? options.contextText : '',
+          alwaysInject: options.alwaysInject === true,
+        }
+        actionSessionsRef.current.set(key, entry)
+        const id = key.slice('action:'.length)
+        setActionSessionLabels((previous) => (previous[id] === label ? previous : Object.assign({}, previous, { [id]: label })))
+        // 目标卡编辑器占着中栏时先收起，否则用户看不到刚打开的会话。
+        setGoalOpen(false)
+        setMiddleTab('chat')
+        // 已经停在这个入口：React 不会因为没有状态变化重跑 effect，先确认绑定。
+        if (sessionFocus === key) {
+          try {
+            const got = await postRibOp({ project: targetRoot, op: 'session-get', key })
+            if (got && got.ok && typeof got.sessionId === 'string' && got.sessionId) return got.sessionId
+          } catch {
+            /* 查不到就按「需要重试」处理 */
+          }
+          // 同一个入口但会话没建起来（上次失败/绑定丢失）：清空再设回，强制 effect 重建，
+          // 否则用户再点一次按钮会完全没反应。
+          setSessionFocus('')
+          await new Promise((done) => setTimeout(done, 0))
+          setSessionFocus(key)
+          return waitForSessionReady(key)
+        }
+        setSessionFocus(key)
+        return waitForSessionReady(key)
+      },
+      [rootPath, sessionFocus, waitForSessionReady],
+    )
+
+    /** 中栏当前会话的人类可读描述（徽标用）：动作入口显示入口名，节点显示节点名。 */
+    const activeSessionInfo = React.useMemo(
+      () => describeSessionKey(activeSessionKey, { labels: actionSessionLabels }),
+      [activeSessionKey, actionSessionLabels],
+    )
+
+    /** 退出动作入口会话，回到当前选中节点自己的会话。 */
+    const exitActionSession = React.useCallback(() => {
+      if (!sessionFocus) return
+      setSessionFocus('')
+      setToast('已回到当前节点自己的会话')
+    }, [sessionFocus])
+
+    /** 打开某节点已绑定的会话并投递一段文字（按钮 = 与该节点的智能体对话）。 */
+    const promptBoundNodeSession = React.useCallback(
+      async (key, text) => {
+        const targetRoot = String(rootPath || '').trim()
+        const body = typeof text === 'string' ? text.trim() : ''
+        if (!targetRoot || !key || !body) return false
+        const bridge = injected && injected.sessionBridge ? injected.sessionBridge : null
+        if (!bridge || typeof bridge.promptSession !== 'function') return false
+        try {
+          const got = await postRibOp({ project: targetRoot, op: 'session-get', key })
+          const sessionId = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
+          if (!sessionId) return false
+          return await bridge.promptSession(sessionId, body).catch(() => false)
+        } catch {
+          return false
+        }
+      },
+      [rootPath, injected],
+    )
+
     // Host diagnostics are read-only; session activation must remain user-driven.
     React.useEffect(() => {
       if (!hostService || hasReportedHostDiagnostics.current) return
@@ -5402,6 +5685,9 @@ export function createWorkbenchPanel(React) {
       onGraft: openGraftDialog,
       busy,
       conversationNode,
+      // 中栏当前会话身份（节点 or 动作入口），用于徽标与「返回节点会话」。
+      activeSession: activeSessionInfo,
+      onExitActiveSession: exitActionSession,
       // 主动提示（只读）：点一条 → 选中对应节点并打开它的会话，触发上下文重新注入。
       notices,
       noticesObserveOnly,
@@ -5466,6 +5752,8 @@ export function createWorkbenchPanel(React) {
       recycleCount: fishbone && Array.isArray(fishbone.recycleBin) ? fishbone.recycleBin.length : 0,
       onOpenRecycle: () => setRecycleOpen(true),
       sessionBound,
+      // 中栏正在连接/切换绑定会话：界面显示「连接中…」并盖住回退槽位，避免露串台内容。
+      sessionPending,
       canStartChat,
       onStartChat: startChat,
       onAttachSession: attachCurrentSession,
@@ -5497,13 +5785,26 @@ export function createWorkbenchPanel(React) {
       onZoteroRefresh: zoteroRefresh,
       /* v3.10 · 研究目标点开 → 好问题卡编辑器（八层审计 + good-question） */
       onOpenGoalCard: openGoalCard,
-      /* v3.27 · 研究目标作为「第 0 个主支」：点它切到目标专属对话（技能不变） */
+      /* v3.27 · 研究目标作为「第 0 个主支」：点它切到**目标节点自己的**会话。
+         注意：「开始研究目标讨论」是另一个入口，拥有自己的 action 会话。 */
       onSelectGoalSession: () => {
         setSelectedModule('__goal__')
         setSelectedRib(null)
         setRibWorkData(null)
         setSessionView(null)
-        startGoalDiscussion()
+        setMiddleTab('chat')
+        if (!rootPath) return
+        const fishboneHead = fishbone && fishbone.head && typeof fishbone.head === 'object' ? fishbone.head : {}
+        return openSessionForNode('goal', {
+          label: '研究目标',
+          contextText: buildGoalDiscussionPrompt({
+            title: fishboneHead.title || (server && server.project && server.project.title) || '',
+            goal: goalMeta.goal || (goalDraft.card && goalDraft.card.question) || '',
+            draft: (goalDraft.card && goalDraft.card.title) || '',
+          }),
+          // 点目标 = 明确要开始/继续讨论：即使已绑定也把脚手架再注入一次。
+          alwaysInject: true,
+        })
       },
       onScaffoldRecommended: scaffoldRecommendedModules,
       mainlineBusy,

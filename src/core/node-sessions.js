@@ -23,6 +23,98 @@
 export const NODE_GOAL = 'goal'
 export const NODE_MODULE = 'module'
 export const NODE_BRANCH = 'branch'
+/** 动作/按钮种类：工作台任一个能与研究者沟通的控件都可拥有独立会话。 */
+export const NODE_ACTION = 'action'
+
+/**
+ * 动作会话 id 约束 —— 必须与 lib/host.js 的 ACTION_ID_RE 逐字一致。
+ *
+ * 宿主用它校验 `session-get` / `session-bind` 里的 action 键；
+ * 这里若放宽，前端能生成但宿主拒收，表现为「按钮点了没反应、每次重开都新建会话」。
+ */
+export const ACTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/
+
+/**
+ * 把任意入口标识（可能是中文标签、带空格/斜杠的键）折叠成合法 actionId。
+ *
+ * 规则与宿主保持一致：只留 `[A-Za-z0-9._-]`，首字符必须是字母或数字，
+ * 总长 ≤40。非法字符统一折叠成 `-`，避免「分支 A/B」这类标签直接拼进键。
+ *
+ * @returns {string} 合法 actionId；无法折叠时返回空串（调用方按无会话处理）。
+ */
+export function sanitizeActionId(value) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (!raw) return ''
+  const cleaned = raw
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .slice(0, 40)
+    .replace(/[^A-Za-z0-9_]+$/, '')
+  return ACTION_ID_RE.test(cleaned) ? cleaned : ''
+}
+
+/**
+ * 生成「动作/按钮」会话键：`action:<actionId>`。
+ *
+ * 需求：工作台里任何一个能与研究者沟通的入口（讨论、下发指令、同伴通讯……）
+ * 都可以拥有**自己**的原生会话与智能体，而不是全部挤进同一个全局会话。
+ * 键与节点键（goal / module: / branch:）互不干扰：同一个分支的「讨论」不能
+ * 覆盖该分支自己的会话。
+ *
+ * @returns {string} 合法动作键；actionId 非法时返回空串。
+ */
+export function actionKeyOf(actionId) {
+  const id = sanitizeActionId(actionId)
+  return id ? `action:${id}` : ''
+}
+
+/**
+ * 已知动作入口的显示名。
+ *
+ * 动作键持久化在项目的 sessionOf 里，但「这个 action id 是哪个按钮」的标签
+ * 只存在内存时，刷新后徽标会退化成 `入口 goal-discussion`。
+ * 这里给内置入口一个稳定名字；动态入口仍可由调用方通过 labels 覆盖。
+ */
+export const ACTION_SESSION_LABELS = {
+  'goal-discussion': '研究目标讨论',
+  'mainline-plan': 'AI 主线讨论',
+  'branch-directive': '分支指令',
+  'review-discussion': '结果审阅讨论',
+}
+
+/**
+ * 会话键 → 人类可读描述（中栏徽标、提示文案用）。
+ *
+ * @param {string} key sessionOf 里的键
+ * @param {{labels?: Record<string,string>}} [options] 动作键 → 入口显示名
+ * @returns {{key:string, kind:string, id:string, label:string, isAction:boolean}|null}
+ */
+export function describeSessionKey(key, options = {}) {
+  const parsed = parseNodeKey(key)
+  if (!parsed) return null
+  const labels = options && options.labels && typeof options.labels === 'object' ? options.labels : {}
+  if (parsed.kind === NODE_GOAL) {
+    return { key: 'goal', kind: NODE_GOAL, id: '', label: '研究目标', isAction: false }
+  }
+  if (parsed.kind === NODE_MODULE) {
+    return { key: `module:${parsed.module}`, kind: NODE_MODULE, id: parsed.module, label: `主支 ${parsed.module}`, isAction: false }
+  }
+  if (parsed.kind === NODE_BRANCH) {
+    return {
+      key: `branch:${parsed.module}/${parsed.branch}`,
+      kind: NODE_BRANCH,
+      id: parsed.branch,
+      label: `分支 ${parsed.branch}`,
+      isAction: false,
+    }
+  }
+  const label =
+    (typeof labels[parsed.action] === 'string' && labels[parsed.action]) ||
+    ACTION_SESSION_LABELS[parsed.action] ||
+    `入口 ${parsed.action}`
+  return { key: `action:${parsed.action}`, kind: NODE_ACTION, id: parsed.action, label, isAction: true }
+}
 
 /**
  * 生成宿主持久化用的节点键。
@@ -31,14 +123,17 @@ export const NODE_BRANCH = 'branch'
  *   - 研究目标          → `goal`
  *   - 主支              → `module:<moduleId>`
  *   - 分支              → `branch:<moduleId>/<branchId>`
+ *   - 动作/按钮入口     → `action:<actionId>`（见 actionKeyOf）
  *
  * @returns {string} 合法键；参数不完整时返回空串。
  */
-export function nodeKeyOf({ kind, module, branch } = {}) {
+export function nodeKeyOf({ kind, module, branch, action } = {}) {
   const mod = typeof module === 'string' ? module.trim() : ''
   const rib = typeof branch === 'string' ? branch.trim() : ''
+  const act = typeof action === 'string' ? action.trim() : ''
   if (kind === NODE_GOAL) return 'goal'
   if (kind === NODE_MODULE) return mod ? `module:${mod}` : ''
+  if (kind === NODE_ACTION) return act ? `action:${act}` : ''
   if (kind === NODE_BRANCH) {
     if (!mod || !rib) return ''
     return `branch:${mod}/${rib}`
@@ -48,12 +143,16 @@ export function nodeKeyOf({ kind, module, branch } = {}) {
 
 /**
  * 解析节点键，供「从键反推要注入什么上下文」用。
- * @returns {{kind:string, module:string, branch:string}|null}
+ * @returns {{kind:string, module:string, branch:string, action?:string}|null}
  */
 export function parseNodeKey(key) {
   const text = typeof key === 'string' ? key.trim() : ''
   if (!text) return null
   if (text === 'goal') return { kind: NODE_GOAL, module: '', branch: '' }
+  if (text.startsWith('action:')) {
+    const act = text.slice('action:'.length).trim()
+    return act ? { kind: NODE_ACTION, module: '', branch: '', action: act } : null
+  }
   if (text.startsWith('module:')) {
     const mod = text.slice('module:'.length).trim()
     return mod ? { kind: NODE_MODULE, module: mod, branch: '' } : null
@@ -254,7 +353,7 @@ export function createSessionBridge(services) {
  * @param {(key:string)=>Promise<string|null>} options.lookupBinding 查已绑定会话
  * @param {(key:string, sessionId:string)=>Promise<void>} options.saveBinding 持久化绑定
  * @param {()=>Promise<string>} [options.buildContext] 编译递归上下文文本；可选
- * @returns {Promise<{sessionId:string, created:boolean, injected:boolean, opened:boolean}>}
+ * @returns {Promise<{sessionId:string, created:boolean, injected:boolean, opened:boolean, saved?:boolean}>}
  */
 export async function ensureNodeSession(bridge, options) {
   const opts = options && typeof options === 'object' ? options : {}
@@ -295,8 +394,13 @@ export async function ensureNodeSession(bridge, options) {
 
   // 无论注入是否成功都要落盘：否则每次重试都会新建一个会话（会话泄漏）。
   // 注入失败时由调用方根据 injected=false 提示「重新注入上下文」，复用同一会话。
+  //
+  // saved=false 也必须如实上报：绑定写不进去时（项目只读 / 路由失败），
+  // 每次点开都会新建会话并显示成功，用户看到的是「会话越点越多」。
+  let saved = false
   try {
     await save(key, sessionId)
+    saved = true
   } catch {
     /* 落盘失败不阻断本次使用 */
   }
@@ -309,5 +413,5 @@ export async function ensureNodeSession(bridge, options) {
   // 只有在确实要离开工作台、回到原生会话时才显式传 switchView: true。
   const wantSwitch = opts.switchView === true
   const opened = wantSwitch ? await bridge.openSession(sessionId).catch(() => false) : false
-  return { sessionId, created: true, injected, opened: Boolean(opened) }
+  return { sessionId, created: true, injected, opened: Boolean(opened), saved }
 }
