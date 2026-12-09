@@ -583,6 +583,28 @@ export function createWorkbenchPanel(React) {
         if (!cancelled) setSessionPending(false)
         settle(sessionId)
       }
+      /**
+       * 客户端诊断：会话绑定失败/过期替换/成功都写一份到项目 control/rdw-diag.json。
+       * 这样「点了没反应」时不用翻浏览器控制台，直接看项目里的诊断记录即可。
+       */
+      const reportSessionDiag = (payload) => {
+        try {
+          postRibOp({
+            project: targetRoot,
+            op: 'diag-write',
+            payload: Object.assign(
+              {
+                key: nodeKey,
+                bridgeAvailable: Boolean(bridge && bridge.available),
+                providerAvailable: sessionProviderAvailable,
+              },
+              payload || {},
+            ),
+          }).catch(() => {})
+        } catch {
+          /* 诊断失败不能影响主流程 */
+        }
+      }
       ;(async () => {
         try {
           const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
@@ -616,11 +638,13 @@ export function createWorkbenchPanel(React) {
                   key: nodeKey,
                   message: `会话无法绑定：${reason || 'sessions.retain 不可用'}`,
                 })
+                reportSessionDiag({ stage: 'retain-failed', sessionId, reason })
                 finish(null)
                 return
               }
               // 绑定已过期：重建会话并覆盖项目里的旧绑定。
               staleReplaced = sessionId
+              reportSessionDiag({ stage: 'stale-replaced', oldSessionId: sessionId })
               sessionId = ''
             }
           }
@@ -669,6 +693,13 @@ export function createWorkbenchPanel(React) {
               } catch {
                 createdSaved = false
               }
+              reportSessionDiag({
+                stage: 'created',
+                sessionId,
+                injected: createdInjected,
+                saved: createdSaved,
+                staleReplaced: staleReplaced || undefined,
+              })
               if (!cancelled && !implicitDefault) {
                 const name = (actionEntry && actionEntry.label) || '该节点'
                 setToast(
@@ -709,6 +740,11 @@ export function createWorkbenchPanel(React) {
                 key: nodeKey,
                 message: `新会话无法绑定：${bridge.lastRetainError || 'sessions.retain 不可用'}`,
               })
+              reportSessionDiag({
+                stage: 'new-session-retain-failed',
+                sessionId,
+                reason: bridge.lastRetainError || '',
+              })
               finish(null)
               return
             }
@@ -726,6 +762,7 @@ export function createWorkbenchPanel(React) {
             finish(null)
             return
           }
+          reportSessionDiag({ stage: 'bound', sessionId })
           setActiveSessionReference(reference)
           setSessionIssue(null)
           finish(sessionId)        } catch (problem) {
@@ -736,6 +773,10 @@ export function createWorkbenchPanel(React) {
               message: problem && problem.message ? String(problem.message) : '原生会话连接失败',
             })
           }
+          reportSessionDiag({
+            stage: 'error',
+            message: problem && problem.message ? String(problem.message) : String(problem || 'unknown'),
+          })
           finish(null)
         }
       })()
