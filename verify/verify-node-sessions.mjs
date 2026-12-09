@@ -171,6 +171,17 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
   const noListBridge = createSessionBridge({ sessions: { create: async () => 'x' } })
   assert.equal(await noListBridge.hasSession('sess-any'), 'unknown', '无法判定时必须返回 unknown')
 
+  // 列表还没加载出任何会话 → unknown，不能把空列表当成「会话都被删了」
+  const emptyListBridge = createSessionBridge({
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} },
+      refresh: async () => {},
+      create: async () => 'x',
+    },
+    uiWorkspace: { openSession: async () => {} },
+  })
+  assert.equal(await emptyListBridge.hasSession('sess-any'), 'unknown', '空列表不能判定为过期绑定')
+
   // retain 失败要留下可读原因，界面才能如实显示
   const badRetain = createSessionBridge({
     sessions: { create: async () => 'x', retain() { throw new Error('unknown session sess-x') } },
