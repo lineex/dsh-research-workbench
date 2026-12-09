@@ -1875,6 +1875,26 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
           boxShadow: 'var(--rdw-shadow-organic-1)',
         },
       },
+      // 会话连不上的真实原因：不论槽位是否在显示，都在中栏顶部如实说明。
+      options.sessionIssue && options.sessionIssue.message
+        ? h(
+            'div',
+            {
+              key: 'session-issue',
+              style: {
+                margin: '0 0 6px',
+                padding: '6px 9px',
+                borderRadius: 'var(--rdw-r-pebble-sm)',
+                fontSize: 11.5,
+                lineHeight: 1.5,
+                color: 'var(--rdw-st-rejected)',
+                background: 'color-mix(in srgb,var(--rdw-st-rejected) 8%,transparent)',
+                border: '1px solid color-mix(in srgb,var(--rdw-st-rejected) 24%,transparent)',
+              },
+            },
+            `原生会话未连接：${options.sessionIssue.message}`,
+          )
+        : null,
       // 1. 原生风格选项卡头（对标第三图结构：对话 | 轨迹）
       h(
         'div',

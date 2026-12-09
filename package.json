@@ -1,6 +1,6 @@
 {
   "name": "dsh-research-workbench",
-  "version": "4.10.2",
+  "version": "4.10.3",
   "type": "module",
   "description": "自动驾驶式研究项目工作台：你只给想法和任务、只看结果；立项/拆主支/开分支/跑分析/写交接由 AI 用 rdw_* 工具推进。对话保持 DSH 原生界面，工作台只做侧边三栏（想法/任务/结果）。",
   "license": "MIT",

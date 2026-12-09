@@ -167,8 +167,8 @@ assert.ok(
 /* --------------- 8. 过期绑定必须能自愈（用户真机故障） --------------- */
 
 assert.ok(
-  /bridge\.hasSession\(/.test(panelSource),
-  '绑定会话前必须确认它是否还存在：项目里保存的旧 sessionId 可能已被宿主删除',
+  /bridge\.retainSession\(sessionId\)/.test(panelSource) && /unknown session/i.test(panelSource),
+  '绑定必须先用官方 sessions.retain 探测：unknown session 才说明旧绑定已过期',
 )
 assert.ok(
   /staleReplaced/.test(panelSource) && /原绑定的会话已不存在/.test(panelSource),
@@ -180,6 +180,18 @@ assert.ok(
 )
 assert.ok(/重试连接/.test(fishboneSource), '中间栏必须提供「重试连接」入口')
 assert.ok(/sessionIssue/.test(fishboneSource), '中间栏必须显示连接失败原因')
+
+/* --- 会话绑定 effect 不能依赖整个 injected 对象（宿主每次渲染都给新 kit 对象） --- */
+assert.match(
+  panelSource,
+  /\[activeSessionKey, sessionFocus, rootPath, sessionBridgeRef, sessionRetryNonce, resolveSessionWaiter\]/,
+  '绑定 effect 必须依赖稳定的 sessionBridgeRef，而不是整个 injected：否则每次宿主重渲染都会取消/释放引用，中栏永远显示不出来',
+)
+assert.doesNotMatch(
+  panelSource,
+  /\[activeSessionKey, sessionFocus, rootPath, injected,/,
+  '绑定 effect 不得以整个 injected 对象为依赖',
+)
 const bridgeSource = fs.readFileSync(path.join(repo, 'src', 'core', 'node-sessions.js'), 'utf8')
 assert.ok(/async hasSession\(/.test(bridgeSource), '桥必须提供 hasSession 判定')
 assert.ok(
