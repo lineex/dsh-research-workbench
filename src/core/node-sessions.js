@@ -194,6 +194,8 @@ export function createSessionBridge(services) {
   const resolve = typeof source.resolve === 'function' ? source.resolve : null
   /** 已释放的会话引用：重复释放直接忽略。 */
   const releasedReferences = new WeakSet()
+  /** 最近一次 retain 失败原因（供界面如实显示，不吞异常）。 */
+  let lastRetainError = ''
 
   /** 每次调用时现取服务，避免缓存住 apply 阶段的 null。 */
   const read = (name) => {
@@ -208,6 +210,11 @@ export function createSessionBridge(services) {
   }
 
   return {
+    /** 最近一次 retain 失败原因；空串表示没有失败。 */
+    get lastRetainError() {
+      return lastRetainError
+    },
+
     /** 至少能建会话或切会话才算可用。 */
     get available() {
       const sessions = read('sessions')
@@ -274,6 +281,54 @@ export function createSessionBridge(services) {
     },
 
     /**
+     * 判断某个 sessionId 现在是否真的还存在（`yes` / `no` / `unknown`）。
+     *
+     * 为什么需要：项目里持久化的 `sessionOf` 会保留历史会话 id，但宿主删掉会话、
+     * 或换了 profile/数据目录后，旧 id 就查不到了。此时直接 retain 会抛
+     * `unknown session`，界面只能显示「未连接」——点多少次都连不上。
+     * 只有明确 `no` 才当作过期绑定、重建会话；`unknown`（服务不支持/刷新失败）
+     * 一律保守当存在，避免把能用的绑定误判成过期而重复建会话。
+     */
+    async hasSession(sessionId) {
+      const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+      if (!id) return 'no'
+      let sessions = null
+      try {
+        sessions = read('sessions')
+      } catch {
+        return 'unknown'
+      }
+      if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function') return 'unknown'
+      const present = () => {
+        try {
+          const snapshot = sessions.list.getSnapshot()
+          if (!snapshot) return false
+          if (snapshot.byId && snapshot.byId[id]) return true
+          // 兼容只给 items 数组的宿主快照。
+          const items = Array.isArray(snapshot.items) ? snapshot.items : []
+          return items.some((item) => item && (item.sessionId === id || item.id === id))
+        } catch {
+          return false
+        }
+      }
+      if (present()) return 'yes'
+      // 列表可能还没加载完：刷新一次再判定，避免启动时误杀有效绑定。
+      // 刷新可能挂住（连接异常），最多等 4s，超时按「无法判定」保守处理。
+      if (typeof sessions.refresh === 'function') {
+        try {
+          await Promise.race([
+            sessions.refresh(),
+            new Promise((done) => setTimeout(done, 4000)),
+          ])
+        } catch {
+          return 'unknown'
+        }
+        if (present()) return 'yes'
+      }
+      return 'no'
+    },
+
+    /**
      * 取一个会话引用（SessionReference），供 `SessionProvider` 显式绑定。
      *
      * 为什么必须显式绑定：工作台是全局 `main` 面板，会顶替 Conversation，
@@ -287,10 +342,16 @@ export function createSessionBridge(services) {
       const id = typeof sessionId === 'string' ? sessionId.trim() : ''
       if (!id) return null
       const sessions = read('sessions')
-      if (!sessions || typeof sessions.retain !== 'function') return null
+      if (!sessions || typeof sessions.retain !== 'function') {
+        lastRetainError = '宿主未提供 sessions.retain'
+        return null
+      }
       try {
-        return sessions.retain(id, { source: 'researchWorkbench' }) || null
-      } catch {
+        const reference = sessions.retain(id, { source: 'researchWorkbench' }) || null
+        lastRetainError = reference ? '' : 'sessions.retain 返回空引用'
+        return reference
+      } catch (error) {
+        lastRetainError = error && error.message ? String(error.message) : String(error || 'retain 失败')
         return null
       }
     },
@@ -374,7 +435,15 @@ export async function ensureNodeSession(bridge, options) {
   }
 
   if (bound) {
-    const opened = await bridge.openSession(bound).catch(() => false)
+    /**
+     * 复用已有绑定：默认**不**调用 `uiWorkspace.openSession`。
+     *
+     * 工作台本身就是宿主的主面板；openSession 会切主视图，把工作台顶掉。
+     * 中栏用 SessionProvider 直接绑定引用即可恢复历史，不需要也不应该切面板。
+     * 只有确实要离开工作台、回到原生会话时才显式传 switchView: true。
+     */
+    const wantSwitch = opts.switchView === true
+    const opened = wantSwitch ? await bridge.openSession(bound).catch(() => false) : false
     return { sessionId: bound, created: false, injected: false, opened: Boolean(opened) }
   }
 
@@ -415,3 +484,4 @@ export async function ensureNodeSession(bridge, options) {
   const opened = wantSwitch ? await bridge.openSession(sessionId).catch(() => false) : false
   return { sessionId, created: true, injected, opened: Boolean(opened), saved }
 }
+

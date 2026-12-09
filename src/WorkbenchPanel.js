@@ -319,6 +319,10 @@ export function createWorkbenchPanel(React) {
      * 空串 = 跟随当前选中的节点。
      */
     const [sessionFocus, setSessionFocus] = React.useState('')
+    /** 中栏会话连不上的真实原因（显示在中间栏，不静默失败）。 */
+    const [sessionIssue, setSessionIssue] = React.useState(null)
+    /** 手动重试计数：让绑定 effect 重新跑一次。 */
+    const [sessionRetryNonce, setSessionRetryNonce] = React.useState(0)
     /** 动作入口键 → 展示名（中栏徽标用；与 actionSessionsRef 同步写入）。 */
     const [actionSessionLabels, setActionSessionLabels] = React.useState({})
     /** 动作入口键 → { label, contextText }（动作会话首次创建时要注入的上下文）。 */
@@ -577,6 +581,24 @@ export function createWorkbenchPanel(React) {
             return
           }
           let sessionId = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
+          let staleReplaced = ''
+
+          /**
+           * 绑定可能已经过期：宿主删过会话、或换了 profile/数据目录后旧 id 查不到。
+           * 直接 retain 会抛 `unknown session`，界面就会永远停在「未连接」。
+           * 因此先确认会话是否真的还在；明确不存在就当未绑定，重建并覆盖绑定。
+           */
+          if (sessionId && typeof bridge.hasSession === 'function') {
+            const exists = await bridge.hasSession(sessionId).catch(() => 'unknown')
+            if (cancelled) {
+              finish(null)
+              return
+            }
+            if (exists === 'no') {
+              staleReplaced = sessionId
+              sessionId = ''
+            }
+          }
 
           /**
            * 没有绑定 → **必须新建一个带上下文的新原生会话**，
@@ -609,9 +631,17 @@ export function createWorkbenchPanel(React) {
               const created = await ensureNodeSession(bridge, {
                 key: nodeKey,
                 cwd: targetRoot,
+                switchView: false,
                 lookupBinding: async (k) => {
                   const hit = await postRibOp({ project: targetRoot, op: 'session-get', key: k })
-                  return hit && hit.ok && typeof hit.sessionId === 'string' && hit.sessionId ? hit.sessionId : null
+                  const hitId = hit && hit.ok && typeof hit.sessionId === 'string' ? hit.sessionId : ''
+                  if (!hitId) return null
+                  // 旧绑定可能已失效：明确不存在时返回 null，让 ensure 走新建。
+                  if (typeof bridge.hasSession === 'function') {
+                    const exists = await bridge.hasSession(hitId).catch(() => 'unknown')
+                    if (exists === 'no') return null
+                  }
+                  return hitId
                 },
                 saveBinding: async (k, id) => {
                   await postRibOp({ project: targetRoot, op: 'session-bind', key: k, sessionId: id })
@@ -624,9 +654,11 @@ export function createWorkbenchPanel(React) {
                 setToast(
                   created.saved === false
                     ? `已为${name}新建独立会话，但绑定未能写入项目；重启后需重新点开（本次可正常使用）`
-                    : created.injected
-                      ? `已为${name}新建独立原生会话，并注入上下文`
-                      : `已为${name}新建独立原生会话；上下文注入未成功，可再点一次重试`,
+                    : staleReplaced
+                      ? `原绑定的会话已不存在，已为${name}新建独立原生会话并注入上下文`
+                      : created.injected
+                        ? `已为${name}新建独立原生会话，并注入上下文`
+                        : `已为${name}新建独立原生会话；上下文注入未成功，可再点一次重试`,
                 )
               } else if (!cancelled && !sessionId && !implicitDefault) {
                 setToast(`${(actionEntry && actionEntry.label) || '该节点'}：原生会话未能创建；可再点一次重试`)
@@ -645,6 +677,12 @@ export function createWorkbenchPanel(React) {
           }
 
           if (cancelled || !sessionId) {
+            if (!cancelled && !implicitDefault) {
+              setSessionIssue({
+                key: nodeKey,
+                message: '没有可用的原生会话（未能创建；原因见控制台或重试）',
+              })
+            }
             finish(null)
             return
           }
@@ -654,10 +692,26 @@ export function createWorkbenchPanel(React) {
             finish(null)
             return
           }
-          if (reference) setActiveSessionReference(reference)
+          if (!reference) {
+            // 会话存在但拿不到引用：如实显示原因，而不是一直「未连接」。
+            setSessionIssue({
+              key: nodeKey,
+              message: `会话无法绑定：${bridge.lastRetainError || 'sessions.retain 不可用'}`,
+            })
+            finish(null)
+            return
+          }
+          setActiveSessionReference(reference)
+          setSessionIssue(null)
           finish(sessionId)
-        } catch {
-          /* 后端不可用：conversationNode 会回退到「当前会话」，窗口不会消失 */
+        } catch (problem) {
+          /* 后端不可用等异常：如实报错，conversationNode 仍回退到「当前会话」兜底。 */
+          if (!cancelled) {
+            setSessionIssue({
+              key: nodeKey,
+              message: problem && problem.message ? String(problem.message) : '原生会话连接失败',
+            })
+          }
           finish(null)
         }
       })()
@@ -668,7 +722,7 @@ export function createWorkbenchPanel(React) {
         // 切换/卸载时唤醒还在等这个会话的入口按钮，避免点击一直挂着。
         resolveSessionWaiter(nodeKey, null)
       }
-    }, [activeSessionKey, sessionFocus, rootPath, injected, resolveSessionWaiter])
+    }, [activeSessionKey, sessionFocus, rootPath, injected, sessionRetryNonce, resolveSessionWaiter])
 
     /**
      * 中栏原生会话节点。
@@ -4961,7 +5015,14 @@ export function createWorkbenchPanel(React) {
                 switchView: false,
                 lookupBinding: async (nodeKey) => {
                   const got = await postRibOp({ project: targetRoot, op: 'session-get', key: nodeKey })
-                  return got && got.ok && got.sessionId ? got.sessionId : null
+                  const id = got && got.ok && typeof got.sessionId === 'string' ? got.sessionId : ''
+                  if (!id) return null
+                  // 旧绑定可能已经失效：明确不存在就让 ensure 新建并覆盖绑定，而不是一直连不上。
+                  if (typeof bridge.hasSession === 'function') {
+                    const exists = await bridge.hasSession(id).catch(() => 'unknown')
+                    if (exists === 'no') return null
+                  }
+                  return id
                 },
                 saveBinding: async (nodeKey, sessionId) => {
                   await postRibOp({ project: targetRoot, op: 'session-bind', key: nodeKey, sessionId })
@@ -5758,6 +5819,9 @@ export function createWorkbenchPanel(React) {
       sessionBound,
       // 中栏正在连接/切换绑定会话：界面显示「连接中…」并盖住回退槽位，避免露串台内容。
       sessionPending,
+      // 连不上的真实原因 + 手动重试入口（不静默失败）。
+      sessionIssue,
+      onRetrySession: () => setSessionRetryNonce((previous) => previous + 1),
       canStartChat,
       onStartChat: startChat,
       onAttachSession: attachCurrentSession,

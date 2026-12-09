@@ -75,17 +75,22 @@ assert.equal(currentSessionFromList(null), '', '快照缺失时返回空串')
 
 /* ------------------------ 4. 假宿主服务 ------------------------ */
 
-function fakeSessions({ created = 'sess-new', prompts = [], failPrompt = false } = {}) {
-  const calls = { created: [], prompts, opened: [] }
+function fakeSessions({ created = 'sess-new', prompts = [], failPrompt = false, known = [], refreshAdds = [] } = {}) {
+  const calls = { created: [], prompts, opened: [], refreshed: 0 }
+  const byId = { 'sess-current': { retainedBy: { mainView: 1 } } }
+  for (const id of known) byId[id] = { retainedBy: {} }
   const sessions = {
     list: {
-      snapshot: { byId: { 'sess-current': { retainedBy: { mainView: 1 } } } },
       getSnapshot() {
-        return this.snapshot
+        return { byId }
       },
       subscribe() {
         return () => {}
       },
+    },
+    async refresh() {
+      calls.refreshed += 1
+      for (const id of refreshAdds) byId[id] = { retainedBy: {} }
     },
     async create(opts) {
       calls.created.push(opts || {})
@@ -143,6 +148,37 @@ assert.equal(emptyBridge.subscribe(() => {})(), undefined, '空订阅必须可�
 assert.equal(await emptyBridge.openSession('any'), false, '无服务时切会话返回 false')
 assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 prompt 返回 false')
 
+/* ------- 5b. 会话是否还存在：只有明确 no 才允许判定绑定过期 ------- */
+
+{
+  // 列表里存在的会话 → yes
+  const liveCtx = fakeSessions({ known: ['sess-live'] })
+  const liveBridge = createSessionBridge({ sessions: liveCtx.sessions, uiWorkspace: liveCtx.uiWorkspace })
+  assert.equal(await liveBridge.hasSession('sess-live'), 'yes', '列表里存在的会话必须判 yes')
+
+  // 列表里没有、刷新后仍没有 → no（绑定过期，可以重建）
+  const staleCtx = fakeSessions({ refreshAdds: [] })
+  const staleBridge = createSessionBridge({ sessions: staleCtx.sessions, uiWorkspace: staleCtx.uiWorkspace })
+  assert.equal(await staleBridge.hasSession('sess-stale'), 'no', '刷新后仍查不到的会话必须判 no')
+  assert.equal(staleCtx.calls.refreshed, 1, '判定 no 前必须先刷新一次列表，避免启动时误杀')
+
+  // 刷新后出现 → yes（启动竞态下不能误判成过期）
+  const lateCtx = fakeSessions({ refreshAdds: ['sess-late'] })
+  const lateBridge = createSessionBridge({ sessions: lateCtx.sessions, uiWorkspace: lateCtx.uiWorkspace })
+  assert.equal(await lateBridge.hasSession('sess-late'), 'yes', '刷新后出现的会话必须判 yes')
+
+  // 没有列表能力 → unknown（保守当存在，绝不因此重复建会话）
+  const noListBridge = createSessionBridge({ sessions: { create: async () => 'x' } })
+  assert.equal(await noListBridge.hasSession('sess-any'), 'unknown', '无法判定时必须返回 unknown')
+
+  // retain 失败要留下可读原因，界面才能如实显示
+  const badRetain = createSessionBridge({
+    sessions: { create: async () => 'x', retain() { throw new Error('unknown session sess-x') } },
+  })
+  assert.equal(badRetain.retainSession('sess-x'), null, 'retain 抛错时必须返回 null')
+  assert.match(badRetain.lastRetainError, /unknown session/, '必须保留 retain 失败原因')
+}
+
 /* --------------- 6. ensureNodeSession：已有绑定直接复用 --------------- */
 
 {
@@ -164,7 +200,22 @@ assert.equal(await emptyBridge.promptSession('any', 'x'), false, '无服务时 p
   assert.equal(result.injected, false, '复用时不重复注入上下文（否则污染历史对话）')
   assert.equal(injected, 0, '复用时不编译上下文')
   assert.deepEqual(ctx.calls.created, [], '复用时不调用 sessions.create')
-  assert.deepEqual(ctx.calls.opened, ['sess-bound'], '复用时必须切到该会话')
+  assert.deepEqual(
+    ctx.calls.opened,
+    [],
+    '复用时默认不切宿主主面板：工作台自己就是主面板，切面板会把工作台顶掉',
+  )
+
+  // 只有显式要求离开工作台时才切主面板。
+  const switched = await ensureNodeSession(b, {
+    key: 'branch:M10/B10-01',
+    cwd: '/project',
+    switchView: true,
+    lookupBinding: async () => 'sess-bound',
+    saveBinding: async () => {},
+  })
+  assert.equal(switched.sessionId, 'sess-bound')
+  assert.deepEqual(ctx.calls.opened, ['sess-bound'], 'switchView:true 时才切主面板')
 }
 
 /* --------------- 7. ensureNodeSession：新会话先注入后绑定 --------------- */

@@ -149,6 +149,7 @@ assert.equal(hostNormalize(`action:${'x'.repeat(41)}`), null, '超过 40 字符�
 /* --------------- 7. 界面确实把入口接到独立会话 --------------- */
 
 const panelSource = fs.readFileSync(path.join(repo, 'src', 'WorkbenchPanel.js'), 'utf8')
+const fishboneSource = fs.readFileSync(path.join(repo, 'src', 'views', 'FishboneView.js'), 'utf8')
 assert.ok(
   /openActionSession\('goal-discussion'/.test(panelSource),
   '「研究目标讨论」入口必须打开自己的 action 会话',
@@ -161,6 +162,29 @@ assert.ok(/describeSessionKey\(/.test(panelSource), '中栏必须显示当前会
 assert.ok(
   /sessionFocus/.test(panelSource) && /setSessionFocus\(''\)/.test(panelSource),
   '必须有「退出动作入口会话、回到节点会话」的路径',
+)
+
+/* --------------- 8. 过期绑定必须能自愈（用户真机故障） --------------- */
+
+assert.ok(
+  /bridge\.hasSession\(/.test(panelSource),
+  '绑定会话前必须确认它是否还存在：项目里保存的旧 sessionId 可能已被宿主删除',
+)
+assert.ok(
+  /staleReplaced/.test(panelSource) && /原绑定的会话已不存在/.test(panelSource),
+  '过期绑定被替换时必须如实告知用户，而不是显示「未连接」',
+)
+assert.ok(
+  /setSessionIssue/.test(panelSource) && /lastRetainError/.test(panelSource),
+  '连不上时要显示真实原因（retain 失败原因），不能静默失败',
+)
+assert.ok(/重试连接/.test(fishboneSource), '中间栏必须提供「重试连接」入口')
+assert.ok(/sessionIssue/.test(fishboneSource), '中间栏必须显示连接失败原因')
+const bridgeSource = fs.readFileSync(path.join(repo, 'src', 'core', 'node-sessions.js'), 'utf8')
+assert.ok(/async hasSession\(/.test(bridgeSource), '桥必须提供 hasSession 判定')
+assert.ok(
+  /sessions\.retain\(id, \{ source: 'researchWorkbench' \}\)/.test(bridgeSource),
+  '必须用官方 sessions.retain 获取 SessionReference',
 )
 
 console.log(

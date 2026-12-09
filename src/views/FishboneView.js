@@ -2137,11 +2137,40 @@ function renderEvoThreePaneWorkbench(h, { head, spine, ribs, totals, options, ne
             h('strong', null, '连接当前任务的原生对话'),
             h('div', { style: { fontSize: 12, lineHeight: 1.6 } },
               '打开后恢复该任务已有的会话；尚无会话时，在当前项目目录创建。'),
+            options.sessionIssue && options.sessionIssue.message
+              ? h(
+                  'div',
+                  {
+                    style: {
+                      fontSize: 12,
+                      lineHeight: 1.6,
+                      maxWidth: 460,
+                      padding: '8px 10px',
+                      borderRadius: 'var(--rdw-r-pebble-sm)',
+                      color: 'var(--rdw-st-rejected)',
+                      background: 'color-mix(in srgb,var(--rdw-st-rejected) 8%,transparent)',
+                      border: '1px solid color-mix(in srgb,var(--rdw-st-rejected) 24%,transparent)',
+                    },
+                  },
+                  `上次连接失败：${options.sessionIssue.message}`,
+                )
+              : null,
             h('button', {
               type: 'button', className: 'rdw-organic-btn',
               disabled: !options.canStartChat || Boolean(options.busy),
               onClick: () => call(options.onStartChat, { module: activeModule.id, branch: activeRib.id }),
             }, '打开原生对话'),
+            options.sessionIssue && typeof options.onRetrySession === 'function'
+              ? h('button', {
+                  type: 'button', className: 'rdw-organic-btn',
+                  style: {
+                    padding: '4px 12px', borderRadius: 'var(--rdw-r-pebble-sm)', cursor: 'pointer',
+                    border: '1px solid var(--rdw-warm-line)', background: 'transparent',
+                    color: 'var(--rdw-teal-ink)', font: 'inherit', fontSize: 12, fontWeight: 600,
+                  },
+                  onClick: () => call(options.onRetrySession),
+                }, '重试连接')
+              : null,
             !options.canStartChat
               ? h('div', { style: { fontSize: 12 } }, '请先打开项目，并确认宿主支持原生会话。')
               : null,

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="https://img.shields.io/badge/version-4.10.1-blue.svg" alt="Version 4.10.1" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-4.10.2-blue.svg" alt="Version 4.10.2" /></a>
   <a href="https://github.com/lineex/dsh-research-workbench"><img src="https://img.shields.io/badge/DeepSeek%20Harness-Official%20Plugin-green.svg" alt="DSH Plugin" /></a>
   <a href="CONTRACT.md"><img src="https://img.shields.io/badge/protocol-research--dag%20v1.3-orange.svg" alt="Protocol" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
@@ -78,6 +78,7 @@ Every agent operates within an immutable four-tier inheritance snapshot:
 - **Visible identity and a way back**: The middle pane header shows which session is displayed and offers `← back to node session` when you are inside an entry-owned session.
 - **Honest delivery**: Branch directives and peer-branch messages are still written to the workspace files, and are additionally delivered to the target branch's own native session when one exists — the UI says so when it does not.
 - **Human decisions stay human**: Accept/reject and final confirmation remain modal, human-only buttons; opening a discussion session never performs them.
+- **Stale bindings self-heal** (v4.10.2): if a saved session id no longer exists (session deleted, or profile/data directory changed), opening the node recreates the session and overwrites the binding instead of sitting forever on "not connected". When it truly cannot connect, the middle pane shows the reason and a `Retry` button.
 
 ### 3. "Module 0" & Eight-Layer Hypothesis Audit
 - **Goal-as-Module**: A dedicated "Module 0" for defining research goals.
