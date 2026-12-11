@@ -27,6 +27,12 @@ async function requestJson(url, options) {
   return payload
 }
 
+/** 拼接 `?project=`；空项目时不带参数。 */
+function withQuery(base, project) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  return target ? `${base}?project=${encodeURIComponent(target)}` : base
+}
+
 /** GET /health —— 插件元信息、可用 action、示例项目与配置路径。 */
 export async function fetchHealth() {
   return requestJson(`${ROUTE}/health`)
@@ -393,6 +399,45 @@ export async function postGoalCard(body) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
+  })
+}
+
+/* ------------------------------------------------ v4 Bot 通道（Channel）
+ *
+ * 借鉴 MyAgents 的 Channel 能力：把研究项目接进 IM，但边界收窄到本项目：
+ * 只读状态/待办、记想法、接受/驳回、问 Agent；配置保存在用户目录，不写项目。
+ */
+
+/** GET /v4/channel —— 通道状态（掩码后的配置）+ 最近消息。 */
+export async function fetchChannel(project) {
+  const target = typeof project === 'string' ? project.trim() : ''
+  return requestJson(withQuery(`${ROUTE}/v4/channel`, target))
+}
+
+/** POST /v4/channel/config —— 保存启用开关、Telegram token/chatId、Webhook 令牌。 */
+export async function saveChannel(project, patch) {
+  return requestJson(`${ROUTE}/v4/channel/config`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(Object.assign({ project }, patch && typeof patch === 'object' ? patch : {})),
+  })
+}
+
+/** POST /v4/channel/test —— 本地执行一条命令（不经过 IM 平台）。 */
+export async function testChannel(project, text) {
+  return requestJson(`${ROUTE}/v4/channel/test`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project, text }),
+  })
+}
+
+/** POST /v4/channel/restart —— 按当前配置重启 Telegram 轮询。 */
+export async function restartChannel(project) {
+  return requestJson(`${ROUTE}/v4/channel/restart`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project }),
   })
 }
 

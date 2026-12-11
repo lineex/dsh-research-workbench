@@ -117,6 +117,18 @@ DSH 原生对话、`/` 指令、`@` 文件与技能照常可用。工作台读�
 - **点击不会自动开始（省 token）**：打开节点或讨论入口时，只新建/恢复它自己的会话，并把递归上下文**预填进输入框草稿**，不会自动给模型发消息；只有你按回车，或明确点「发送指令 / 投递消息」时才会真正发送。
 - **过期绑定会自愈**：宿主删过会话、或换过 profile/数据目录后，项目里保存的旧 sessionId 会查不到；点开节点时会自动重建会话并覆盖绑定（提示「原绑定的会话已不存在」），不会永远卡在「未连接」。真连不上时中栏显示具体原因并提供「重试连接」。
 
+### Bot 通道（借鉴 MyAgents Channel）
+
+工作台新增「🤖 Bot」面板，把研究项目接进 IM，而不是把工作台搬进聊天软件：
+
+- **Telegram 内置**：填 BotFather 的 token 与允许的 chatId，启用后宿主用长轮询收消息（不需要公网回调）；
+- **通用 Webhook**：飞书 / 钉钉 / 自建平台转发到 `POST /research-workbench/v4/channel/webhook`，支持 `{platform,chatId,text,token}`，飞书 `challenge` 原样回显；
+- **命令**：`/status` 状态摘要、`/tasks` 待处理交接、`/note <文字>` 记想法、`/ask <问题>` 让 Agent 回答（会调用模型）、`/accept <交接> [理由]` 接受并回连、`/reject <交接> <理由>` 驳回；
+- **安全边界**：chatId 白名单 + Webhook 令牌；token 只存用户目录、接口只返回掩码；接受/驳回仍是人在 IM 里明确发的命令（记录 `bot:<platform>:<chatId>`），不会自动执行；
+- **不重复造状态机**：命令全部走现有 v4 引擎与人工确认边界；`/ask` 复用该聊天自己的原生 DSH 会话，没有 `sessionController` 时明确降级。
+
+配置保存在 `$DSH_HOME/research-dag-workbench/channel.json`，不写研究项目；`/v4/channel` 返回掩码后的状态与最近消息。
+
 ### 宿主兼容
 
 客户端只在 `inject` 中声明实际需要的 `slots`，对可选服务逐项 try 探测：有 `desktopWorkbenches` 时走其注册路径，否则回退到 `main` 与 `sidebar.panellist` 槽位，不裸读未注入的 Cordis 代理属性。服务端工具、system prompt 和 `sessionController` 也均为可选能力，缺失时明确降级。包注入依赖必须与宿主匹配，不通过猜测包名或手写 profile 来修复。

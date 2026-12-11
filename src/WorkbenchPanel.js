@@ -48,6 +48,10 @@ import {
   fetchNotices,
   fetchApprovals,
   fetchGates,
+  fetchChannel,
+  saveChannel,
+  testChannel,
+  restartChannel,
   fetchResults,
   fetchRuns,
   fetchState,
@@ -86,6 +90,7 @@ import { renderDagView } from './views/DagView.js'
 import { renderHandoffsView } from './views/HandoffsView.js'
 import { renderControlView } from './views/ControlView.js'
 import { renderEngineeringView } from './views/EngineeringView.js'
+import { renderChannelView } from './views/ChannelView.js'
 import { renderProjectsHubView } from './views/ProjectsHubView.js'
 import { renderGoalCardView } from './components/GoalCardView.js'
 import { buildGoalDiscussionPrompt, buildMainlineDiscussionPrompt } from './core/goal-skills.js'
@@ -303,6 +308,15 @@ export function createWorkbenchPanel(React) {
     const [staleApprovals, setStaleApprovals] = React.useState([])
     /** 科研门禁汇总（只读）：分析可复现 / 队列闭合 / 确认有效性。 */
     const [evidenceGates, setEvidenceGates] = React.useState(null)
+    /* Bot 通道（借鉴 MyAgents Channel）：状态、表单、测试命令。 */
+    const [channelData, setChannelData] = React.useState(null)
+    const [channelLoading, setChannelLoading] = React.useState(false)
+    const [channelError, setChannelError] = React.useState('')
+    const [channelBusy, setChannelBusy] = React.useState(false)
+    const [channelForm, setChannelForm] = React.useState({ token: '', chatIds: '', webhookToken: '', enabled: false })
+    const [channelTestText, setChannelTestText] = React.useState('/status')
+    const [channelTestReply, setChannelTestReply] = React.useState('')
+    const [channelTestBusy, setChannelTestBusy] = React.useState(false)
     const noticesRequestGate = React.useRef(createRequestGeneration())
     /** 已经补跑过的项目根：打开工作台时每个项目只敲一次自动推进。 */
     const autoflowTickedRef = React.useRef(new Set())
@@ -1210,8 +1224,118 @@ export function createWorkbenchPanel(React) {
       }
     }, [])
 
-    /** 刷新 /state，并按宿主能力顺带刷新 /results、/content、/fishbone、/leader-log。 */
-    const refreshStateAndData = async (target) => {
+    /**
+     * 读 Bot 通道状态（借鉴 MyAgents Channel）。
+     *
+     * 只读；失败不阻塞主流程。配置里的 token 由宿主掩码后返回，前端拿不到明文。
+     */
+    const loadChannel = React.useCallback(async (target) => {
+      const requested = typeof target === 'string' ? target.trim() : ''
+      if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
+      setChannelLoading(true)
+      try {
+        const payload = await fetchChannel(requested)
+        if (!alive.current) return payload
+        if (payload && payload.ok !== false) {
+          setChannelData(payload)
+          setChannelError('')
+          const cfg = payload.config && typeof payload.config === 'object' ? payload.config : {}
+          const ids = cfg.telegram && Array.isArray(cfg.telegram.chatIds) ? cfg.telegram.chatIds.join(',') : ''
+          // 只回填开关与 chatId；token 输入框保持空（掩码不回传，避免误覆盖）。
+          setChannelForm((previous) => ({ ...previous, enabled: cfg.enabled === true, chatIds: ids }))
+        } else {
+          setChannelData(null)
+          setChannelError((payload && payload.message) || '读取 Bot 通道失败')
+        }
+        return payload
+      } catch (problem) {
+        if (alive.current) {
+          setChannelError(networkMessage(problem))
+          setChannelData(null)
+        }
+        return null
+      } finally {
+        if (alive.current) setChannelLoading(false)
+      }
+    }, [])
+
+    const updateChannelForm = React.useCallback((patch) => {
+      setChannelForm((previous) => Object.assign({}, previous, patch && typeof patch === 'object' ? patch : {}))
+    }, [])
+
+    /** 保存 Bot 通道配置；token 留空表示沿用已保存值（宿主不会回传明文）。 */
+    const saveChannelConfig = async () => {
+      const target = String(rootPath || '').trim()
+      if (!target) {
+        setToast('请先打开项目')
+        return
+      }
+      setChannelBusy(true)
+      try {
+        const chatIds = String(channelForm.chatIds || '')
+          .split(/[,，\s]+/)
+          .map((id) => id.trim())
+          .filter(Boolean)
+        const patch = { enabled: channelForm.enabled === true, telegram: { chatIds } }
+        if (String(channelForm.token || '').trim()) patch.telegram.token = String(channelForm.token).trim()
+        if (String(channelForm.webhookToken || '').trim()) patch.webhook = { token: String(channelForm.webhookToken).trim() }
+        const payload = await saveChannel(target, patch)
+        if (!alive.current) return
+        if (payload && payload.ok !== false) {
+          setToast('Bot 通道配置已保存')
+          setChannelForm((previous) => ({ ...previous, token: '', webhookToken: '' }))
+          await loadChannel(target)
+        } else {
+          setToast(hostMessage(payload) || '保存 Bot 通道配置失败')
+        }
+      } catch (problem) {
+        if (alive.current) setToast(networkMessage(problem))
+      } finally {
+        if (alive.current) setChannelBusy(false)
+      }
+    }
+
+    /** 本地执行一条 IM 命令（不经过平台，不消耗额外 token 之外的模型调用）。 */
+    const runChannelTest = async () => {
+      const target = String(rootPath || '').trim()
+      const text = String(channelTestText || '').trim()
+      if (!target || !text) return
+      setChannelTestBusy(true)
+      setChannelTestReply('')
+      try {
+        const payload = await testChannel(target, text)
+        if (!alive.current) return
+        setChannelTestReply(
+          payload && typeof payload.reply === 'string'
+            ? payload.reply
+            : hostMessage(payload) || '没有返回内容',
+        )
+        await loadChannel(target)
+      } catch (problem) {
+        if (alive.current) setChannelTestReply(networkMessage(problem))
+      } finally {
+        if (alive.current) setChannelTestBusy(false)
+      }
+    }
+
+    const restartChannelPolling = async () => {
+      const target = String(rootPath || '').trim()
+      if (!target) return
+      setChannelBusy(true)
+      try {
+        const payload = await restartChannel(target)
+        if (!alive.current) return
+        if (payload && payload.ok !== false) setToast('Bot 通道已按当前配置重启')
+        else setToast(hostMessage(payload) || '重启失败')
+        await loadChannel(target)
+      } catch (problem) {
+        if (alive.current) setToast(networkMessage(problem))
+      } finally {
+        if (alive.current) setChannelBusy(false)
+      }
+    }
+
+    /** 刷新 /state，并按宿主能力顺带刷新 /results、/content、/fishbone、/leader-log。 */    const refreshStateAndData = async (target) => {
       const requested = typeof target === 'string' ? target.trim() : rootPath
       if (!requested || !sameProjectRoot(currentRootRef.current, requested)) return null
       const contextVersion = projectContextVersion.current
@@ -1236,6 +1360,8 @@ export function createWorkbenchPanel(React) {
       await loadApprovals(root)
       if (!isCurrent()) return payload
       await loadGates(root)
+      if (!isCurrent()) return payload
+      await loadChannel(root)
       if (!isCurrent()) return payload
       /**
        * 打开工作台时补跑一轮自动推进。
@@ -6186,6 +6312,7 @@ export function createWorkbenchPanel(React) {
       list.push({ section: '命令', icon: '⚡', name: '查看待拍板项', desc: '查看需要你处理的决策', run: () => setSlideTab('agent') })
       list.push({ section: '命令', icon: '📊', name: '打开概览', desc: '统计与整体进度', run: () => setSlideTab('overview') })
       list.push({ section: '命令', icon: '⚙️', name: '打开工程（DAG/交接/校验）', desc: '工程建设视图', run: () => setSlideTab('engineering') })
+      list.push({ section: '命令', icon: '🤖', name: '打开 Bot 通道（IM）', desc: 'Telegram / Webhook 远程操作项目', run: () => { setSlideTab('channel'); loadChannel(rootPath) } })
       // 跳转：主支
       const spineList = fishbone && Array.isArray(fishbone.spine) ? fishbone.spine : []
       spineList.forEach((m) => {
@@ -6340,6 +6467,7 @@ export function createWorkbenchPanel(React) {
             // 先隐藏网络 TeamMCP 功能（避免连接报错干扰）
             ['engineering', '⚙️ 工程'],
             ['overview', '📊 概览'],
+            ['channel', '🤖 Bot'],
           ]
           const bodyMap = {
             agent: leaderNode,
@@ -6353,6 +6481,21 @@ export function createWorkbenchPanel(React) {
               busy,
             }),
             overview: renderOverviewView(h, viewProps),
+            channel: renderChannelView(h, {
+              channel: channelData,
+              loading: channelLoading,
+              error: channelError,
+              form: channelForm,
+              busy: channelBusy,
+              onForm: updateChannelForm,
+              onSave: saveChannelConfig,
+              onRestart: restartChannelPolling,
+              testText: channelTestText,
+              onTestText: setChannelTestText,
+              testReply: channelTestReply,
+              testBusy: channelTestBusy,
+              onTest: runChannelTest,
+            }),
           }
           return h(
             'div',
@@ -6380,7 +6523,10 @@ export function createWorkbenchPanel(React) {
                         key: id,
                         type: 'button',
                         className: slideTab === id ? 'rdw-slide-tab on' : 'rdw-slide-tab',
-                        onClick: () => setSlideTab(id),
+                        onClick: () => {
+                          setSlideTab(id)
+                          if (id === 'channel') loadChannel(rootPath)
+                        },
                       },
                       label,
                     ),
